@@ -4,6 +4,7 @@ import hashlib
 import json
 import math
 import re
+import struct
 from pathlib import Path
 import zipfile
 
@@ -379,6 +380,96 @@ def verify_pelvis(data, settings):
     errors.append(math.dist(at["Inside moved slot"]["waist.right"],moved))
     require(max(errors)<.5, f"pelvis-local belt position error {max(errors):.4f}")
     print("measured belt motion on the player pelvis, maximum local deviation", round(max(errors),4))
+
+
+def skse_records(raw):
+    """Read the local SKSE VR 2.0.12 file, plugin and chunk headers without loading the game."""
+    require(len(raw)>=20, "truncated SKSE header")
+    signature,fmt,skse,game,total = struct.unpack_from("<4s4I",raw)
+    require((signature,fmt,skse,game)==(b"SKSE",1,0x020000C0,0x010400F1), "unexpected SKSE fixture version")
+    records = {}
+    seen = set()
+    pos = 20
+    for _ in range(total):
+        require(pos+12<=len(raw), "truncated SKSE plugin")
+        owner,count,size = struct.unpack_from("<3I",raw,pos)
+        pos+=12
+        end=pos+size
+        require(end<=len(raw) and count<=size//12, "invalid SKSE plugin length")
+        tracked = owner in (0x534C5342,0x444E4845,0x42504348)
+        if tracked:
+            require(owner not in seen, "duplicate slot plugin")
+            seen.add(owner)
+        for _ in range(count):
+            require(pos+12<=end, "truncated SKSE chunk")
+            kind,version,length = struct.unpack_from("<3I",raw,pos)
+            pos+=12
+            require(pos+length<=end, "truncated SKSE record")
+            if tracked:
+                require((owner,kind) not in records, "duplicate slot record")
+                records[owner,kind]=(version,raw[pos:pos+length])
+            pos+=length
+        require(pos==end, "unexpected SKSE plugin data")
+    require(pos==len(raw), "unexpected SKSE trailer")
+    return records
+
+
+def check_saved_slots(records, data, case, settings=None):
+    # BSPL stores assigned bases. The pouch owns a separate effect filter.
+    vrif,gear,pouch = 0x534C5342,0x444E4845,0x42504348
+    def record(owner,kind):
+        require((owner,kind) in records and records[owner,kind][0]==1, "missing or incompatible slot record")
+        return records[owner,kind][1]
+    moving = case=="move"
+    expected = {"waist.right":0x12EB7} if moving else {"waist.left":0x12EB6,"waist.right":0x1359D}
+    bindings = record(vrif,0x4C505342)
+    require(len(bindings)==68*len(expected) and
+            {bindings[i:i+68] for i in range(0,len(bindings),68)} ==
+            {struct.pack("<64sI",key.encode("ascii"),base) for key,base in expected.items()},
+            "unexpected player binding in save")
+    if moving:
+        # BSCI v1 stores the slot pivot. The observed center additionally
+        # includes the rotated region offset from the editor configuration.
+        blob=record(vrif,0x49435342)
+        head=struct.pack("<4s5I64s64s64s64s64s",b"BSCI",1,400,1,400,1,
+                         b"vrif.player",b"wearer",b"waist.right",b"vrif.player",b"waist.right")
+        require(len(blob)==416 and blob.startswith(head), "unexpected saved placement identity")
+        saved=struct.unpack_from("<3f",blob,len(head))
+        right=next(s for s in settings["slots"] if s["id"]=="waist.right")
+        center=[x+(y-z) for x,y,z in zip(saved,editor_center(right),right["position"],strict=True)]
+        for label in ("After move","Inside moved slot"):
+            row=data[label]
+            error=math.dist(center,pelvis_centers(row)["waist.right"])
+            require(error < .5 and slot(row,"waist.right")["assignment"]==0x12EB7,
+                    "saved placement does not match "+label)
+            print("saved sword position vs",label,round(error,6))
+        return
+    row=data["Equipped Reverse"]
+    originals=[0]*4
+    for hand in ("right","left"):
+        index=(row["equipment"][hand] & 0xFFFFFF)-0x800
+        require(0<=index<4 and not originals[index], "unexpected private hand record")
+        originals[index]=row["sourceEquipment"][hand]
+    require(sorted(originals)==[0,0,0x12EB6,0x1359D] and record(gear,0x58485045)==struct.pack("<4I",*originals),
+            "saved equipment does not identify the two originals")
+    if case=="combined":
+        # BP2A v1. One assignment, codec index 1, empty exact item,
+        # one AlchRestoreHealth effect from the vanilla Skyrim master.
+        value=record(pouch,0x42503241)
+        effect=struct.pack("<7I",1,1,0,0,1,0x3EB15,10)
+        require(value.startswith(effect) and value[len(effect):].lower()==b"skyrim.esm", "saved potion effect mismatch")
+    print("matched saved player bindings and companion records for",case)
+
+
+def verify_checkpoint(run, data, case, settings=None):
+    require(re.fullmatch(r"\d{8}-\d{6}-[0-9a-f]{6}",run.name), "unexpected run ID")
+    stem="Autotest_"+run.name.replace("-","_")+"_slot_checkpoint"
+    saves=run/"test-profile"/"saves"
+    ess,skse=(saves/(stem+ext) for ext in (".ess",".skse"))
+    for file in (ess,skse):
+        require(file.is_file() and file.resolve().parent==saves.resolve() and file.stat().st_size>0,
+                "missing disposable checkpoint "+file.name)
+    check_saved_slots(skse_records(skse.read_bytes()),data,case,settings)
 
 
 def draw_intervals(records):
@@ -1171,6 +1262,7 @@ def main():
     parser.add_argument("--pelvis", action="store_true", help="require direct scene transforms for the move fixture")
     parser.add_argument("--models", action="store_true", help="require presentation evidence from the scene adapter")
     parser.add_argument("--input", action="store_true", help="require stationary actor and check any outside press")
+    parser.add_argument("--checkpoint",action="store_true",help="check saved bindings in the disposable SKSE file")
     parser.add_argument("--preserve-settings", action="store_true", help="compare the staged JSON before restoration")
     parser.add_argument("--managed-result",type=Path,help="outer run --json receipt, including queue closure")
     parser.add_argument("--suite", choices=["core", "full"], help="check public Nexus DLLs and expected SKSE modules")
@@ -1180,6 +1272,8 @@ def main():
         parser.error("--editor-settings and --pelvis require --case move")
     if args.left_handed and args.case!="loadout":
         parser.error("--left-handed requires --case loadout")
+    if args.checkpoint and args.case not in ("move","loadout","combined"):
+        parser.error("--checkpoint requires move, loadout or combined with a new checkpoint")
     if args.managed_result:
         verify_managed(args.run,args.managed_result)
     data = samples(args.run,args.left_handed)
@@ -1230,6 +1324,8 @@ def main():
             relay(data,args.case,hand,"waist.left" if args.case=="shield" else "waist.right",gear[args.case])
         if any(s["name"]=="Dual equipment" for s in load(args.run/"scenario.json")["steps"]):
             pair_stock(data,hand,gear[args.case])
+    if args.checkpoint:
+        verify_checkpoint(args.run,data,args.case, settings if args.case=="move" else None)
     if args.window_proof:
         window_pair(args.run,args.window_proof,data)
     if args.models:

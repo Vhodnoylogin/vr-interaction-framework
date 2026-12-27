@@ -3,6 +3,7 @@ import contextlib
 from copy import deepcopy
 import hashlib
 import io
+import struct
 import json
 from pathlib import Path
 import sys
@@ -13,6 +14,7 @@ import zipfile
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 from make_scenario import build, expect_suite
 from verify_run import independent_potion, check_layout, editor_geometry, verify_models, pair_stock, restored_sample, verify_release
+from verify_run import skse_records, check_saved_slots, verify_checkpoint
 from verify_run import verify_settings, verify_native_slots, draw_intervals, verify_registrations, verify_pelvis, verify_belt_motion, verify_managed, verify_draw_gestures
 from verify_run import verify_input, check_contact, verify_window_frame, mixed_potion
 from verify_run import mounted_gear, retired_gear, loose_potion, wrong_effect, verify_loadout, bag_recipe
@@ -100,10 +102,25 @@ class Evidence(unittest.TestCase):
         self.assertRaisesRegex(ValueError,"instead of withdrawal",verify_draw_gestures,data)
 
     def test_direct_grip_preserves_contact(self):
+        vrif=sample("vrif.player-slots")
+        higgs=sample("autotest.higgs")
+        cases=[("loadout",4,{}),
+               ("greatsword",4,dict(offhand=True,relay=True,pair=True)),
+               ("combined",6,dict(independent=higgs,bag_form=0xA000803)),
+               ("potion",3,dict(independent=higgs,bag_form=0xA000803,mixed=True,mismatch=True)),
+               ("potion",3,dict(independent=higgs,bag_form=0xA000803,mixed=True,offhand=True,front_bag=True)),
+               ("loose",2,dict(independent=higgs))]
+        for kind,count,extra in cases:
+            with self.subTest(kind=kind,offhand=extra.get("offhand",False)):
+                options=dict(offhand=False,bag_form=None,cycle=True)
+                options.update(extra)
+                standard=build(vrif,kind,**options)
+                direct=build(vrif,kind,direct_grip=True,**options)
+                self.check_grip_changes(standard,direct,count)
+        self.assertRaises(ValueError,build,vrif,"cancel",False,None,False,direct_grip=True)
+
+    def check_grip_changes(self,standard,direct,count):
         import math
-        args=(sample("vrif.player-slots"),"loadout",False,None,True)
-        standard=build(*args)
-        direct=build(*args,direct_grip=True)
         grips=0
         for i,(a,b) in enumerate(zip(standard["steps"],direct["steps"],strict=True)):
             if a==b:
@@ -123,14 +140,22 @@ class Evidence(unittest.TestCase):
                 self.assertEqual(pose["controller"]["pressed"],4 if key==hand else 0)
                 self.assertEqual(pose["controller"]["touched"],0)
                 self.assertTrue(all(math.isfinite(x) for x in pose["matrix"]))
-            previous=direct["steps"][i-1]
+            contact=i-1
+            if direct["steps"][contact]["args"].get("extension")=="autotest.higgs":
+                self.assertEqual(direct["steps"][contact]["tool"],"test-extension")
+                contact-=1
+            previous=direct["steps"][contact]
+            self.assertEqual(previous["args"]["extension"],"vrif.player-slots")
             self.assertIn("result.contact."+hand,[x["path"] for x in previous["assert"]])
+            approach=direct["steps"][contact-1]["args"]["request"]
+            self.assertEqual(approach["grip"],"open")
+            for field in ("hand","trackingPosition","trackingOrientation","otherHandPosition","referenceHeadPosition"):
+                self.assertEqual(approach[field],req[field])
             following=direct["steps"][i+1]
             self.assertEqual(following["tool"],"platform")
             self.assertEqual(following["args"]["request"]["grip"],"closed")
             self.assertEqual(following["args"]["request"]["hand"],hand)
-        self.assertEqual(grips,4)
-        self.assertRaises(ValueError,build,args[0],"cancel",False,None,False,direct_grip=True)
+        self.assertEqual(grips,count)
 
     def test_combined_scenario(self):
         vrif=sample("vrif.player-slots")
@@ -743,6 +768,84 @@ class Evidence(unittest.TestCase):
             initial["process"]["createdFileTime100ns"]=201
             with self.assertRaises(ValueError):
                 verify_suite(root,initial,"full")
+
+    def test_skse_record_boundaries(self):
+        # Synthetic headers with one unrelated owner and a single BSPL binding.
+        binding=struct.pack("<64sI",b"waist.right",0x12EB7)
+        chunk=b"BSPL"+struct.pack("<II",1,68)+binding
+        owner=b"BSLS"+struct.pack("<II",1,len(chunk))+chunk
+        prefix=struct.pack("<4s4I",b"SKSE",1,0x020000C0,0x010400F1,2)
+        raw=prefix+struct.pack("<3I",0,0,0)+owner
+        self.assertEqual(skse_records(raw),{(0x534C5342,0x4C505342):(1,binding)})
+        for length in range(len(raw)):
+            self.assertRaises(ValueError,skse_records,raw[:length])
+        for bad in (b"x"+raw[1:],raw+b"x",prefix+owner+owner,raw.replace(b"BSPL\x01\0\0\0D",b"BSPL\x01\0\0\0E"),
+                    raw[:-len(owner)]+b"BSLS"+struct.pack("<II",2,2*len(chunk))+2*chunk):
+            self.assertRaises(ValueError,skse_records,bad)
+
+    def test_disposable_checkpoint_pair(self):
+        data={"Equipped Reverse":dict(equipment=dict(left=0xA000801,right=0xA000800),
+                                      sourceEquipment=dict(left=0x1359D,right=0x12EB6))}
+        def plugin(owner,kind,content):
+            chunk=struct.pack("<III",kind,1,len(content))+content
+            return struct.pack("<III",owner,1,len(chunk))+chunk
+        head=struct.pack("<4s4I",b"SKSE",1,0x020000C0,0x010400F1,2)
+        belt=struct.pack("<64sI64sI",b"waist.left",0x12EB6,b"waist.right",0x1359D)
+        gear=struct.pack("<4I",0x12EB6,0x1359D,0,0)
+        fixture=head+plugin(0x534C5342,0x4C505342,belt)+plugin(0x444E4845,0x58485045,gear)
+        with tempfile.TemporaryDirectory() as tmp,contextlib.redirect_stdout(io.StringIO()):
+            run=Path(tmp)/"20260101-120100-abcdef"
+            saves=run/"test-profile"/"saves"
+            saves.mkdir(parents=True)
+            stem=saves/"Autotest_20260101_120100_abcdef_slot_checkpoint"
+            stem.with_suffix(".ess").write_bytes(b"test")
+            (saves/"other.skse").write_bytes(fixture)
+            self.assertRaisesRegex(ValueError,"missing disposable",verify_checkpoint,run,data,"loadout")
+            stem.with_suffix(".skse").write_bytes(fixture)
+            verify_checkpoint(run,data,"loadout")
+            stem.with_suffix(".ess").write_bytes(b"")
+            self.assertRaisesRegex(ValueError,"missing disposable",verify_checkpoint,run,data,"loadout")
+
+    def test_saved_editor_position(self):
+        head=struct.pack("<4sIII",b"BSCI",1,400,1)
+        entry=struct.pack("<II64s64s64s64s64s3f60x",400,1,b"vrif.player",b"wearer",b"waist.right",
+                          b"vrif.player",b"waist.right",22,19,6)
+        saved={(0x534C5342,0x49435342):(1,head+entry),
+               (0x534C5342,0x4C505342):(1,struct.pack("<64sI",b"waist.right",0x12EB7))}
+        settings=dict(slots=[dict(id="waist.right",position=[13,14,0],rotation=[0,0,90],regionCenter=[2,0,0])])
+        bone=dict(name="NPC Pelvis [Pelv]",position=[10,15,0],matrix=[1,0,0,0,1,0,0,0,1],scale=1)
+        row=dict(pelvis=bone,slots=[dict(provider="vrif.player",id="waist.left",center=[-3,29,0]),
+                     dict(provider="vrif.player",id="waist.right",center=[32,36,6],assignment=0x12EB7)])
+        data={"After move":row,"Inside moved slot":deepcopy(row)}
+        with contextlib.redirect_stdout(io.StringIO()):
+            check_saved_slots(saved,data,"move",settings)
+            data["Inside moved slot"]["slots"][1]["center"][1]-=2
+            self.assertRaisesRegex(ValueError,"placement",check_saved_slots,saved,data,"move",settings)
+        for bad in (head+entry[:-1],head+entry.replace(b"wearer",b"pocket"),head+entry*2):
+            altered=dict(saved)
+            altered[0x534C5342,0x49435342]=(1,bad)
+            self.assertRaisesRegex(ValueError,"identity",check_saved_slots,altered,data,"move",settings)
+
+    def test_saved_companions(self):
+        belt=struct.pack("<64sI64sI",b"waist.right",0x1359D,b"waist.left",0x12EB6)
+        ids=struct.pack("<4I",0,0x1359D,0x12EB6,0)
+        effect=struct.pack("<7I10s",1,1,0,0,1,0x3EB15,10,b"Skyrim.esm")
+        records={(0x534C5342,0x4C505342):(1,belt),(0x444E4845,0x58485045):(1,ids),
+                 (0x42504348,0x42503241):(1,effect)}
+        data={"Equipped Reverse":dict(equipment=dict(left=0xB000801,right=0xB000802),
+                                      sourceEquipment=dict(left=0x1359D,right=0x12EB6))}
+        with contextlib.redirect_stdout(io.StringIO()):
+            check_saved_slots(records,data,"combined")
+        for key,(_,payload) in records.items():
+            for v,bad in ((1,payload+b"x"),(2,payload),(1,payload[::-1])):
+                changed=dict(records)
+                changed[key]=(v,bad)
+                self.assertRaises(ValueError,check_saved_slots,changed,data,"combined")
+        wrong=dict(records)
+        wrong[0x42504348,0x42503241]=(1,struct.pack("<7I10s",1,1,0,0,1,0x3EB17,10,b"Skyrim.esm"))
+        self.assertRaisesRegex(ValueError,"effect",check_saved_slots,wrong,data,"combined")
+        data["Equipped Reverse"]["equipment"]["right"]=0xB000800
+        self.assertRaisesRegex(ValueError,"originals",check_saved_slots,records,data,"combined")
 
     def test_preserved_slot_definitions(self):
         with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()):
