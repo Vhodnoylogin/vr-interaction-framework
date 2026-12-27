@@ -7,7 +7,6 @@
 #include "instances.h"
 #include "runtime.h"
 #include "higgs_stock_grab.h"
-#include "policy.h"
 #include <cstdio>
 #include <fstream>
 #include <stdexcept>
@@ -364,7 +363,7 @@ void withdrawalTests() {
     decorated.include(&spare,1,true);
     CHECK(decorated.available()==2 && decorated.target()==&bottle);
 }
-void addonTests() {
+void offsetRegionTests() {
     RuntimeRecord bag{};
     auto& def=bag.configured.instance.effective;
     def=ParseSettings(R"({"version":1,"slots":[{"id":"bag","position":[0,0,0],"anchor":"NPC Pelvis [Pelv]","radius":9,"accepts":["potion"]}]})").slots.at(0).definition;
@@ -382,43 +381,6 @@ void addonTests() {
     std::copy_n(moved,3,def.position);
     CHECK(ComposeSlotTransform(def,anchor,bag.world,bag.regionCenter,bag.radius));
     CHECK(distance2(palm,bag.regionCenter)==0);
-    using namespace either_hand;
-    for (bool primaryLeft : {false,true}) {
-        const auto grip=body_slots::PlayerRotationXYZ(0.f,shieldGripAngle(primaryLeft),0.f);
-        CHECK(std::abs(grip[2]-.5f)<.00001f);
-        CHECK(std::abs(grip[5])<.00001f);
-        CHECK(std::abs(grip[8]-(primaryLeft ? -.8660254f : .8660254f))<.00001f);
-    }
-    CHECK(rebuildOnLoad(0,Plan::Reject,0x12EB6,Plan::Shield));
-    CHECK(rebuildOnLoad(0x1359D,Plan::Sword,0x12EB6,Plan::Shield));
-    CHECK(rebuildOnLoad(0x13980,Plan::Axe,0x13981,Plan::Axe));
-    CHECK(rebuildOnLoad(0x12EB6,Plan::Sword,0x12EB6,Plan::Shield));
-    CHECK(!rebuildOnLoad(0x12EB6,Plan::Shield,0x12EB6,Plan::Shield));
-    CHECK(!rebuildOnLoad(0x12EB6,Plan::Shield,0,Plan::Sword));
-    CHECK(!rebuildOnLoad(0x12EB6,Plan::Shield,0x1359D,Plan::Reject));
-    CHECK(!rebuildOnLoad(0x1359D,Plan::Sword,0x12EB6,Plan::Native));
-    CHECK(std::string_view(drawnSocket(Plan::Shield,false,"SHIELD"))=="WEAPON");
-    CHECK(!drawnSocket(Plan::Shield,true,"SHIELD"));
-    CHECK(!drawnSocket(Plan::Shield,false,"WEAPON"));
-    CHECK(!drawnSocket(Plan::Native,false,"WeaponBack"));
-    for (bool left : {false,true}) {
-        for (auto mode : {Plan::Sword,Plan::Axe}) {
-            CHECK(std::string_view(drawnSocket(mode,left,"WeaponBack"))==(left ? "SHIELD" : "WEAPON"));
-            CHECK(!drawnSocket(mode,left,"SHIELD"));
-            CHECK(!drawnSocket(mode,left,"WEAPON"));
-            CHECK(!drawnSocket(mode,left,"Custom"));
-        }
-        CHECK(plan(Kind::Greatsword,left,1,0,false)==Plan::Sword);
-        CHECK(plan(Kind::HeavyAxe,left,1,0,false)==Plan::Axe);
-        CHECK(plan(Kind::Greatsword,left,1,1,false)==Plan::Reject);
-        CHECK(plan(Kind::HeavyAxe,left,2,1,false)==Plan::Axe);
-        CHECK(plan(Kind::HeavyAxe,left,2,1,true)==Plan::Reject);
-        CHECK(plan(Kind::Shield,left,1,0,false)==(left ? Plan::Native : Plan::Shield));
-        CHECK(plan(Kind::Shield,left,1,1,false)==Plan::Reject);
-        CHECK(plan(Kind::Shield,left,2,1,false)==(left ? Plan::Native : Plan::Shield));
-        CHECK(plan(Kind::Shield,left,1,0,true)==(left ? Plan::Native : Plan::Reject));
-        CHECK(plan(Kind::Ranged,left,1,0,false)==(left ? Plan::Reject : Plan::Native));
-    }
 }
 int main(int argc, char** argv) {
     try {
@@ -438,8 +400,8 @@ int main(int argc, char** argv) {
             std::printf("PASS %zu player definitions\n",settings.slots.size());
             return 0;
         }
-        configTests(); gestureTests(); controllerTests(); serviceTests(); withdrawalTests(); addonTests();
-        std::printf("PASS %d checks covering player slots, real runtime, captured input and Either Hand policy\n",checks);
+        configTests(); gestureTests(); controllerTests(); serviceTests(); withdrawalTests(); offsetRegionTests();
+        std::printf("PASS %d checks covering player slots, real runtime, captured input and offset regions\n",checks);
         return 0;
     } catch (const std::exception& error) { std::fprintf(stderr,"FAIL %s\n",error.what()); return 1; }
 }

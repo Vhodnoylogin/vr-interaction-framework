@@ -1,12 +1,9 @@
-"""Reproducible, allowlisted archives for VRIF Player Slots and Either Hand."""
+"""Reproducible, allowlisted archives for VRIF Player Slots and the public SDK."""
 from pathlib import Path
 import argparse
 import hashlib
 import sys
 import zipfile
-
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from player_records import either_hand
 
 ROOT = Path(__file__).resolve().parents[2]
 DEV = ROOT / "development"
@@ -16,35 +13,27 @@ LICENSES = {"commonlibsse": "LICENSE", "fmt": "LICENSE", "spdlog": "LICENSE",
             "rapidcsv": "LICENSE", "nlohmann_json": "LICENSE.MIT"}
 
 
-def bundle(binary, deps, name, module, guide, files):
-    dll = (binary / (module + ".dll")).read_bytes()
-    if not dll.startswith(b"MZ") or any(x not in dll for x in (b"SKSEPlugin_Load", b"SKSEPlugin_Query")):
-        raise ValueError(f"Invalid SKSE module {module}")
-    if module == "BodySlots" and (b"BodySlots_QueryPlayerInterface" not in dll or b"BodySlots_QueryStockGrabInterface" not in dll):
-        raise ValueError("Expected the playable stock adapter")
-    docs = f"docs/{name}/"
-    files[PREFIX+module+".dll"] = dll
-    files[docs+"README.ru.md"] = (DEV/"docs"/guide).read_bytes()
-    files[docs+"LICENSE.txt"] = (ROOT/"LICENSE").read_bytes()
-    for lib, path in LICENSES.items():
-        if module == "EitherHand" and lib == "nlohmann_json":
-            continue
-        files[docs+f"licenses/{lib}.txt"] = (deps/(lib+"-src")/path).read_bytes()
-    return files
-
-
 def packages(binary, deps):
-    main = bundle(binary, deps, "VRIF-Player-Slots", "BodySlots", "player-slots.ru.md", {
-        CONFIG: (DEV/"src/main/resources"/CONFIG).read_bytes()})
-    hands = bundle(binary, deps, "Either-Hand", "EitherHand", "either-hand.ru.md", {
-        "EitherHand.esp": either_hand()})
+    dll = (binary/"BodySlots.dll").read_bytes()
+    required = (b"SKSEPlugin_Load", b"SKSEPlugin_Query", b"BodySlots_QueryPlayerInterface",
+                b"BodySlots_QueryStockGrabInterface")
+    if not dll.startswith(b"MZ") or any(key not in dll for key in required):
+        raise ValueError("Expected the playable stock adapter")
+    docs = "docs/VRIF-Player-Slots/"
+    main = {CONFIG: (DEV/"src/main/resources"/CONFIG).read_bytes(),
+            PREFIX+"BodySlots.dll": dll,
+            docs+"README.ru.md": (DEV/"docs/player-slots.ru.md").read_bytes(),
+            docs+"LICENSE.txt": (ROOT/"LICENSE").read_bytes()}
+    for lib, path in LICENSES.items():
+        notice = (deps/(lib+"-src")/path).read_bytes()
+        main[docs+f"licenses/{lib}.txt"] = notice.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
     sdk = {f"include/{name}": (DEV/"include"/name).read_bytes() for name in
            ("body_slots_api.h", "body_slots_player_api.h", "body_slots_client.h")}
     sdk["README.md"] = (DEV/"docs/player-api.md").read_bytes()
     sdk["examples/player_slot.cpp"] = (DEV/"examples/player_slot.cpp").read_bytes()
     sdk["LICENSE"] = (ROOT/"LICENSE").read_bytes()
     return {"VRIF-Player-Slots-0.3.0-alpha": main,
-            "Either-Hand-0.1.0-alpha": hands, "VRIF-Player-SDK-0.3.0-alpha": sdk}
+            "VRIF-Player-SDK-0.3.0-alpha": sdk}
 
 
 def archive(files, path):

@@ -8,7 +8,7 @@ The earlier candidate **Interaction Regions VR** was not selected because it did
 
 ## Compatibility identities
 
-The source repository is [vr-interaction-framework](https://github.com/Vhodnoylogin/vr-interaction-framework). It contains the manager, the optional Either Hand equipment adapter and the MorphBench editor. The wearable bag is maintained in [body-pouches](https://github.com/Vhodnoylogin/body-pouches). Existing consumers and saves continue to use the following identities.
+The source repository is [vr-interaction-framework](https://github.com/Vhodnoylogin/vr-interaction-framework). It contains the manager, public SDK and MorphBench editor. The optional equipment adapter is maintained separately in the either-hand repository. The wearable bag is maintained in [body-pouches](https://github.com/Vhodnoylogin/body-pouches). Existing consumers and saves continue to use the following identities.
 
 - `BodySlots.dll`, `BodySlots.log` and `Data/SKSE/Plugins/BodySlots/`.
 - `BodySlots_Query…` exports, `body_slots` namespaces, `body_slots_*.h` headers and existing SKSE messaging recipients.

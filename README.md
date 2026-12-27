@@ -1,8 +1,8 @@
 # VR Interaction Framework
 
-**VRIF Player Slots** is the playable Skyrim VR build. It supplies four configurable player slots out of the box. The optional [Body Pouches 2](https://github.com/Vhodnoylogin/body-pouches/tree/dev/body-pouches-2) provides a wearable potion bag. [Either Hand](development/docs/either-hand.ru.md) extends equipment handling on existing slots. Both consume the same [Player API v1](development/docs/player-api.md).
+**VRIF Player Slots** is the playable Skyrim VR build. It supplies four configurable player slots out of the box. The optional [Body Pouches 2](https://github.com/Vhodnoylogin/body-pouches/tree/dev/body-pouches-2) provides a wearable potion bag. Either Hand adds two-handed weapons and shields to the same slots. Both consume the same [Player API v1](development/docs/player-api.md).
 
-The manager, C++ SDK, MorphBench editor and Either Hand build without a Body Pouches checkout. Install only the manager to use player slots on their own. The bag is developed and packaged separately. The observer tests interactions with both optional add-ons.
+This repository builds the manager, C++ SDK and MorphBench editor. The manager works on its own. Body Pouches 2 and Either Hand each have a separate repository and installer. The test observer also checks their interactions with the manager.
 
 Start with the [installation and controls guide](development/docs/player-slots.ru.md) and the [MorphBench slot editor](development/tools/morphbench/README.ru.md). Build with `development/tools/build_player.py` and package with `development/tools/package_player.py`. The playable build uses the published VRIK and HIGGS interfaces. PLANCK 0.8.3 was present in gameplay trials. It retains `BodySlots.dll`, SDK names, exported functions, messaging recipients, install paths and persistent provider keys for compatibility. See the [naming policy](development/docs/naming.md).
 

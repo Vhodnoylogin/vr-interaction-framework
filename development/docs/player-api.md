@@ -34,7 +34,7 @@ Choose receives the slot context, a read-only array of PlayerStock records and a
 
 The VR-only CommonLib 3.7.0 Actor layout used in this build generated an incorrect pickup dispatch at virtual index 0xCD. The adapter uses CommonLib's cross-runtime virtual indices 0xCE for pickup and 0xA8 for drawing in VR. Keep the VR node-size check in the scene adapter. Recheck the dispatches when changing CommonLib.
 
-One optional RegisterEquipment adapter can extend all slots without registering a zone. Prepare receives the requested base and logical offhand after conversion from physical handedness. Return the original form for native handling, a form owned by the adapter for an alternate representation, or zero for rejection. Original maps equipped forms back to inventory identities. Update reconciles plugin-owned data per generation. Either Hand uses this contract in development/addons/either-hand/plugin.cpp.
+One optional RegisterEquipment adapter can extend all slots without registering a zone. Prepare receives the requested base and logical offhand after conversion from physical handedness. Return the original form for native handling, a form owned by the adapter for an alternate representation, or zero for rejection. Original maps equipped forms back to inventory identities. Update reconciles plugin-owned data per generation. The separate Either Hand equipment adapter uses this contract without taking ownership of any slot.
 
 ## Observation and failure
 
@@ -67,6 +67,6 @@ node development/tools/morphbench/qa/check.cjs
 python -I -B development/tools/morphbench/pack.py --kit --output NEW_EDITOR_DIRECTORY
 ```
 
-The three archives contain the manager, Either Hand and the player SDK. The separate [Body Pouches project](https://github.com/Vhodnoylogin/body-pouches/tree/dev/body-pouches-2) consumes the unpacked SDK. No other mod source tree is needed to package these three archives.
+This produces two archives, the manager and the player SDK. Both the [Body Pouches project](https://github.com/Vhodnoylogin/body-pouches/tree/dev/body-pouches-2) and Either Hand build against the unpacked SDK in their own repositories. Each project packages its own DLL, records and documentation.
 
 Build output must be external to the checkout. The player build enables BODY_SLOTS_PLAYER and BODY_SLOTS_STOCK_HIGGS. Run CTest and the package tests on that configuration. The SDK and MorphBench plugin install outside the game. For automated VR checks the read-only observer in development/src/test/vrif-observer belongs to a separate private test packet. Never include it in runtime archives.
