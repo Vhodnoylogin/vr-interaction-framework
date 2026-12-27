@@ -13,7 +13,7 @@ import zipfile
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 from make_scenario import build, expect_suite
 from verify_run import independent_potion, check_layout, editor_geometry, verify_models, pair_stock, restored_sample, verify_release
-from verify_run import draw_intervals, verify_registrations, verify_pelvis, verify_belt_motion, verify_managed, verify_draw_gestures
+from verify_run import verify_settings, verify_native_slots, draw_intervals, verify_registrations, verify_pelvis, verify_belt_motion, verify_managed, verify_draw_gestures
 from verify_run import verify_input, check_contact, verify_window_frame, mixed_potion
 from verify_run import mounted_gear, retired_gear, loose_potion, wrong_effect, verify_loadout, bag_recipe
 from verify_run import cold_pair, cancelled, presented_hands, bag_motion, verify_suite, NEXUS_DLLS, combined_stock
@@ -743,6 +743,42 @@ class Evidence(unittest.TestCase):
             initial["process"]["createdFileTime100ns"]=201
             with self.assertRaises(ValueError):
                 verify_suite(root,initial,"full")
+
+    def test_preserved_slot_definitions(self):
+        with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()):
+            root=Path(tmp)
+            logs=root/"evidence"
+            logs.mkdir()
+            files=[]
+            manifest=[]
+            for i,path in enumerate(("vrikslots.ini","BodySlots/player-slots.json","bodypouches/bodypouches2.json")):
+                name=f"output-{i:03}-"+Path(path).name
+                blob=b"test"+bytes([i])
+                digest=hashlib.sha256(blob).hexdigest()
+                files.append(dict(path="SKSE/Plugins/"+path,real="MO2/"+path,status="verified",sha256=digest))
+                manifest.append(dict(source="mo2/"+path,kind="declared-output",name=name,sha256=digest))
+                (logs/name).write_bytes(blob)
+            (root/"steps.jsonl").write_text(json.dumps(dict(kind="skse-predispatch-vfs-verified",
+                observation=dict(files=files))),encoding="utf-8")
+            def records(rows):
+                (logs/"manifest.json").write_text(json.dumps(rows),encoding="utf-8")
+            records(manifest)
+            full=dict(pouchFlags=1)
+            verify_native_slots(root)
+            verify_settings(root,full)
+            for item in manifest:
+                verify,args=(verify_native_slots,()) if item==manifest[0] else (verify_settings,(full,))
+                output=logs/item["name"]
+                old=output.read_bytes()
+                output.write_bytes(b"changed")
+                self.assertRaisesRegex(ValueError,"settings changed",verify,root,*args)
+                output.write_bytes(old)
+                records(manifest+[item])
+                self.assertRaisesRegex(ValueError,"duplicate",verify,root,*args)
+                records(manifest)
+            records(manifest[:2])
+            verify_settings(root,dict(pouchFlags=0))
+            self.assertRaisesRegex(ValueError,"missing",verify_settings,root,full)
 
     def test_release_vfs(self):
         with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()):

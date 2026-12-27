@@ -1106,18 +1106,29 @@ def verify_release(run, directory, initial, editor=None):
         print("matched VFS files for", path.name, digest[:12])
 
 
-def verify_native_slots(run):
+def verify_unchanged(run, relative):
     """Compare the selected VFS winner with the corresponding pre-restore file."""
-    before = vfs_winner(run, "SKSE/Plugins/vrikslots.ini")
+    before = vfs_winner(run, "SKSE/Plugins/"+relative)
     logs = run/"evidence"
     outputs = [row for row in load(logs/"manifest.json") if row.get("kind") == "declared-output"
                and row["source"].casefold() == before["real"].casefold()]
-    require(len(outputs) == 1, "missing captured vrikslots.ini")
+    require(len(outputs) == 1, "missing or duplicate captured file "+relative)
     name = outputs[0]["name"]
-    require(Path(name).name == name and name.lower().endswith("-vrikslots.ini"), "unexpected native slot file")
+    require(Path(name).name == name and name.casefold().endswith("-"+Path(relative).name.casefold()),
+            "unexpected collected settings name "+relative)
     digest = hashlib.sha256((logs/name).read_bytes()).hexdigest()
-    require(before["sha256"] == outputs[0]["sha256"] == digest, "native VRIK slot settings changed")
-    print("verified identical vrikslots.ini before launch and before restoration", digest)
+    require(before["sha256"] == outputs[0]["sha256"] == digest, "settings changed "+relative)
+    print("verified identical",relative,"before launch and before restoration",digest)
+
+
+def verify_native_slots(run):
+    verify_unchanged(run,"vrikslots.ini")
+
+
+def verify_settings(run, initial):
+    verify_unchanged(run,"BodySlots/player-slots.json")
+    if initial["pouchFlags"] & 1:
+        verify_unchanged(run,"bodypouches/bodypouches2.json")
 
 
 def verify_managed(run, path):
@@ -1160,6 +1171,7 @@ def main():
     parser.add_argument("--pelvis", action="store_true", help="require direct scene transforms for the move fixture")
     parser.add_argument("--models", action="store_true", help="require presentation evidence from the scene adapter")
     parser.add_argument("--input", action="store_true", help="require stationary actor and check any outside press")
+    parser.add_argument("--preserve-settings", action="store_true", help="compare the staged JSON before restoration")
     parser.add_argument("--managed-result",type=Path,help="outer run --json receipt, including queue closure")
     parser.add_argument("--suite", choices=["core", "full"], help="check public Nexus DLLs and expected SKSE modules")
     parser.add_argument("--release", type=Path, help="directory of the packaged ZIPs and SHA256SUMS.txt")
@@ -1178,6 +1190,8 @@ def main():
     if "pouchRecipe" in data["Initial player"]:
         bag_recipe(data["Initial player"])
     verify_native_slots(args.run)
+    if args.preserve_settings:
+        verify_settings(args.run, data["Initial player"])
     if args.release:
         verify_release(args.run, args.release, data["Initial player"], args.editor_settings)
     trace = args.run/"steps.jsonl"
