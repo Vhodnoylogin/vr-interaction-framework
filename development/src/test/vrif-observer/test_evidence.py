@@ -15,7 +15,7 @@ from make_scenario import build
 from verify_run import independent_potion, check_layout, editor_geometry, verify_models, pair_stock, restored_sample, verify_release
 from verify_run import verify_input, check_contact, verify_window_frame, mixed_potion
 from verify_run import mounted_gear, retired_gear, loose_potion, wrong_effect, verify_loadout, bag_recipe
-from verify_run import cold_pair, cancelled, presented_hands, bag_motion
+from verify_run import cold_pair, cancelled, presented_hands, bag_motion, verify_suite, NEXUS_DLLS
 
 BASE = 0x3EADD
 
@@ -527,6 +527,51 @@ class Evidence(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     verify_input({**data,key:value},True)
 
+    def test_loaded_suite(self):
+        with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()):
+            root = Path(tmp)
+            logs = root/"evidence"
+            logs.mkdir()
+            session = dict(gameTermination=dict(identityVerified=True,game=dict(pid=17,birth=200)))
+            (root/"result.json").write_text(json.dumps(session))
+            initial = dict(pouchFlags=0,eitherHand=False,slotCount=4,
+                           process=dict(identityAvailable=True,pid=17,createdFileTime100ns=200))
+            rows = [dict(path="SKSE/Plugins/"+k,sha256=v,status="verified") for k,v in NEXUS_DLLS.items()]
+            def dispatch():
+                event = dict(kind="skse-predispatch-vfs-verified",observation=dict(files=rows))
+                (root/"steps.jsonl").write_text(json.dumps(event)+"\n",encoding="utf-8")
+            def loaded(names):
+                entries = [f"plugin D:\\VR Test\\Data\\SKSE\\Plugins\\\\{k} (00000001 demo 00000000) loaded correctly (handle 1)" for k in names]
+                (logs/"sksevr.log").write_text("\n".join(entries),encoding="utf-8")
+            core = [*NEXUS_DLLS,"BodySlots.dll"]
+            full = [*core,"EitherHand.dll","BodyPouches.dll"]
+            dispatch()
+            loaded(core)
+            verify_suite(root,initial,"core")
+            with self.assertRaises(ValueError):
+                verify_suite(root,initial,"full")
+            loaded(full)
+            with self.assertRaises(ValueError):
+                verify_suite(root,initial,"core")
+            initial.update(eitherHand=True,pouchFlags=1,slotCount=5)
+            verify_suite(root,initial,"full")
+            for bad in (full[:-1],full+["VRIK.dll"],full[1:]):
+                loaded(bad)
+                with self.assertRaises(ValueError):
+                    verify_suite(root,initial,"full")
+            loaded(full)
+            for row in rows:
+                digest = row["sha256"]
+                row["sha256"] = "0"*64
+                dispatch()
+                with self.assertRaises(ValueError):
+                    verify_suite(root,initial,"full")
+                row["sha256"] = digest
+            dispatch()
+            initial["process"]["createdFileTime100ns"]=201
+            with self.assertRaises(ValueError):
+                verify_suite(root,initial,"full")
+
     def test_release_vfs(self):
         with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()):
             root = Path(tmp)
@@ -546,6 +591,16 @@ class Evidence(unittest.TestCase):
                 (root/"steps.jsonl").write_text(json.dumps(item)+"\n",encoding="utf-8")
             initial = dict(pouchFlags=0,eitherHand=False)
             evidence()
+            verify_release(root,root,initial)
+            (root/"packages").mkdir()
+            nested = root/"packages"/package.name
+            nested.write_bytes(package.read_bytes())
+            with self.assertRaises(ValueError):
+                verify_release(root,root,initial)
+            package.unlink()
+            with self.assertRaises(ValueError):
+                verify_release(root,root,initial)
+            (root/"SHA256SUMS.txt").write_text(digest(nested.read_bytes())+"  packages/"+nested.name+"\n",encoding="ascii")
             verify_release(root,root,initial)
             with self.assertRaises(ValueError):
                 verify_release(root,root,initial,editor)

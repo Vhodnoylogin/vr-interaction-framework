@@ -1,6 +1,6 @@
 # VRIF gameplay checks
 
-[Observed results and limits of the 26 December series](validation.ru.md). Keep a short test summary here. Remove per-run files once the profile has been restored, the queue request is closed and the result is recorded.
+[Observed results and limits of the player builds](validation.ru.md). Keep a short test summary here. Remove per-run files once the profile has been restored, the queue request is closed and the result is recorded.
 
 This is a private Skyrim Autotest VR extension. It samples the running Player API, the HIGGS 001 adapter, the player actor and the optional companion DLLs. It never grants a pickup. The [classic Body Pouches adapter](https://github.com/Vhodnoylogin/body-pouches/tree/dev/body-pouches-2/development/src/test/autotest) exercises a different implementation. For BP2 integration use the separately built bag ZIP from that repository. The core VRIF build and offline observer checks run with neither consumer installed.
 
@@ -25,8 +25,10 @@ The reference profiles copied only the baseline INI and load-order files into an
 ```text
 Autotest.cmd --config CONFIG.json config-check --scenario CHECK.json
 Autotest.cmd --config CONFIG.json run --json --requester VRIF --profile OWN_TEST_PROFILE --scenario CHECK.json --launch-attempts 1
-python -I -B verify_run.py RUN_DIRECTORY --case sword --models --release RELEASE_DIRECTORY
+python -I -B verify_run.py RUN_DIRECTORY --case sword --suite core --models --input --release RELEASE_DIRECTORY
 ```
+
+Use `--suite core` for VRIF alone or `--suite full` for VRIF, Body Pouches 2 and Either Hand together. This verifies pre-dispatch SHA-256 values for Nexus VRIK 0.8.9, HIGGS 1.10.10 and PLANCK 0.8.3. It also checks the SKSE load log, observed registrations, slot count and the PID and creation time of the observed game. The release directory can contain the ZIP files next to SHA256SUMS.txt or in its packages/ subdirectory. Each referenced checksum must use the exact relative path. Duplicate versions are rejected.
 
 Use managed Launch Queue only. Check restoration and launchNoticeClosed even when the scenario fails. An unavailable observation, stale generation, aborted process or unverified exit cannot qualify a build. The verifier reads completed evidence and makes no changes. It checks state transitions separately from the final process outcome.
 

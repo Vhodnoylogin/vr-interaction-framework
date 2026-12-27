@@ -895,6 +895,38 @@ def verify_models(data, case):
     print("scene adapter confirmed expected holder or preview states")
 
 
+# SHA-256 of the public Skyrim VR releases used for the player builds.
+NEXUS_DLLS = {
+    "VRIK.dll": "37180b446a5b54b2a9e11d0153c7ae761b79125d83c98e962dfd047e5ecd7f16",
+    "higgs_vr.dll": "82105ee512767be621eadf73db038adf108c6cb3edb736838c60b78ffbc6a527",
+    "activeragdoll.dll": "df207db9e469b0db71a73e4caef70808d80b6056e074652f014bd1404d6854d2",
+}
+
+
+def verify_suite(run, initial, suite):
+    """Correlate the Nexus DLLs, installed modules and live observer with one process."""
+    require(suite in ("core", "full"), "unknown plugin combination")
+    full = suite == "full"
+    require(initial["eitherHand"] is full and bool(initial["pouchFlags"] & 1) is full and
+            initial["slotCount"] == (5 if full else 4), "wrong live plugin combination")
+    process = initial["process"]
+    termination = load(run/"result.json")["gameTermination"]
+    game = termination["game"]
+    require(process["identityAvailable"] and termination["identityVerified"] and
+            process["pid"] == game["pid"] and process["createdFileTime100ns"] == game["birth"],
+            "observer belongs to a different game process")
+    for name, digest in NEXUS_DLLS.items():
+        require(vfs_winner(run, "SKSE/Plugins/"+name)["sha256"] == digest, "wrong public release "+name)
+
+    log = (run/"evidence/sksevr.log").read_bytes().decode("utf-8", errors="replace")
+    loaded = [s.casefold() for s in re.findall(
+        r"^plugin [^\r\n]*[\\/](\w+\.dll) \([^\r\n]+\) loaded correctly\b",log,re.M | re.I)]
+    for name in [*NEXUS_DLLS, "BodySlots.dll", "BodyPouches.dll", "EitherHand.dll"]:
+        required = full or name not in ("BodyPouches.dll", "EitherHand.dll")
+        require(loaded.count(name.casefold()) == int(required), "unexpected SKSE load status "+name)
+    print("verified", suite, "modules and public VRIK 0.8.9, HIGGS 1.10.10, PLANCK 0.8.3")
+
+
 def verify_release(run, directory, initial, editor=None):
     """Match the bytes packaged for MO2 to the actual pre-dispatch VFS winners."""
     packages = {"VRIF-Player-Slots":{"SKSE/Plugins/BodySlots.dll","SKSE/Plugins/BodySlots/player-slots.json"}}
@@ -905,11 +937,12 @@ def verify_release(run, directory, initial, editor=None):
         packages["Either-Hand"] = {"SKSE/Plugins/EitherHand.dll","EitherHand.esp"}
     sums = (directory/"SHA256SUMS.txt").read_text(encoding="ascii").splitlines()
     for name,required in packages.items():
-        matches = list(directory.glob(name+"-[0-9]*.zip"))
+        pattern = name+"-[0-9]*.zip"
+        matches = list(directory.glob(pattern)) + list((directory/"packages").glob(pattern))
         require(len(matches)==1, "missing or ambiguous package "+name)
         path = matches[0]
         digest = hashlib.sha256(path.read_bytes()).hexdigest()
-        require(sums.count(digest+"  "+path.name) == 1, "package checksum mismatch "+name)
+        require(sums.count(digest+"  "+path.relative_to(directory).as_posix()) == 1, "package checksum mismatch "+name)
         with zipfile.ZipFile(path) as archive:
             files = [file for file in archive.namelist() if not file.startswith("docs/")]
             require(set(files)==required and len(files)==len(required), "unexpected package contents "+name)
@@ -961,6 +994,7 @@ def main():
     parser.add_argument("--editor-settings", type=Path, help="verify the exact MorphBench export used for move")
     parser.add_argument("--models", action="store_true", help="require presentation evidence from the scene adapter")
     parser.add_argument("--input", action="store_true", help="require stationary actor and check any outside press")
+    parser.add_argument("--suite", choices=["core", "full"], help="check public Nexus DLLs and expected SKSE modules")
     parser.add_argument("--release", type=Path, help="directory of the packaged ZIPs and SHA256SUMS.txt")
     args = parser.parse_args()
     if args.editor_settings and args.case != "move":
@@ -969,6 +1003,8 @@ def main():
         parser.error("--left-handed requires --case loadout")
     data = samples(args.run,args.left_handed)
     require(data, "no valid VRIF observations")
+    if args.suite:
+        verify_suite(args.run, data["Initial player"], args.suite)
     if "pouchRecipe" in data["Initial player"]:
         bag_recipe(data["Initial player"])
     hand = "left" if args.left else "right"
