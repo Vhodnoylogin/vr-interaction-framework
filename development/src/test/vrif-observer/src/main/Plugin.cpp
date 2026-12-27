@@ -68,6 +68,10 @@ void inspectScene(Json& out) {
     if (player && (player->GetEquippedObject(false) || player->GetEquippedObject(true) ||
                    GetModuleHandleW(L"EitherHand.dll")))
         inspectEquipment(out,*player);
+    // Independent scene transform for the two default belt slots. The slots
+    // move with this bone even if the character stays in the same cell.
+    auto* body = player ? player->Get3D(false) : nullptr;
+    out["pelvis"] = inspectNode(body ? body->GetObjectByName(RE::BSFixedString("NPC Pelvis [Pelv]")) : nullptr);
     auto* tracking = player ? player->GetVRNodeData() : nullptr;
     if (tracking && tracking->HmdNode) {
         const auto& head = tracking->HmdNode->world;

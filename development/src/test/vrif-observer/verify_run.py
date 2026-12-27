@@ -258,6 +258,35 @@ def loadout(data, cold=False):
     print("shield and greatsword switched hands via the same two bindings")
 
 
+def combined_stock(data):
+    """An equipped pair and a filtered pouch must share one save without replacing each other."""
+    filled = ("Observe after release potion", "Equipped Reverse", "Equipped Standard", "Restored loadout",
+              "Stow reloaded shield", "Stow reloaded greatsword", "Observe overlap potion")
+    later = ("Confirm withdrawal", "Confirm filter reset", "Confirm inactive bag")
+    shield, blade = 0x12EB6, 0x1359D
+    bag_form = data["Initial player"]["pouchForm"]
+    require(bag_form and bag_form & 0xFFFFFF == 0x803, "no runtime bag in combined test")
+    for key in (*filled, *later):
+        row = data[key]
+        require(row["eitherHand"] and row["pouchForm"] == bag_form and
+                row["pouchWorn"] == (key != "Confirm inactive bag"), "companion lost at "+key)
+        require(slot(row,"waist.left")["assignment"] == shield and
+                slot(row,"waist.right")["assignment"] == blade, "belt bindings changed at "+key)
+        require(all(row["counts"].get(str(k)) == 1 for k in (shield,blade,bag_form)),
+                "stock changed at "+key)
+        require(row["counts"].get(str(0x3EADD),0) == int(key in filled), "potion count changed at "+key)
+        require(row["pouchFlags"] == (1 if key in later[1:] else 3), "filter changed at "+key)
+    related(*(data[k] for k in filled[:3]))
+    related(*(data[k] for k in (*filled[3:], *later)))
+    for key,hand,base,zone in (("Stow reloaded shield",2,shield,"waist.left"),
+                              ("Stow reloaded greatsword",1,blade,"waist.right")):
+        event(data[key],3,hand,base,slot(data[key],zone))
+    for key in ("Stow reloaded greatsword", *later):
+        row = data[key]
+        require(not row["privateCount"] and not any(row["equipment"].values()), "unexpected equipment at "+key)
+    print("both weapon assignments, original counts and the worn bag survived one shared checkpoint")
+
+
 def weapon(data, base, name, draw_name, hand):
     source = "left" if name == "shield" else "right"
     input_hand = 1 if source == "left" else 2
@@ -309,7 +338,101 @@ def cancelled(data):
     print("trigger cancelled active chest adjustments on both hands")
 
 
-def motion(data):
+def pelvis_centers(row):
+    """Express live slot centers in the independently sampled pelvis basis."""
+    bone = row.get("pelvis")
+    require(bone and bone["name"] == "NPC Pelvis [Pelv]", "missing player pelvis")
+    m, p, scale = bone["matrix"], bone["position"], bone["scale"]
+    require(len(m)==9 and len(p)==3 and all(math.isfinite(x) for x in [*m,*p,scale]) and scale > 0,
+            "invalid pelvis transform")
+    axes = [m[i:i+3] for i in (0,3,6)]
+    def dot(a,b):
+        return sum(x*y for x,y in zip(a,b,strict=True))
+    require(all(abs(dot(a,b)-int(i==j)) < .001 for i,a in enumerate(axes) for j,b in enumerate(axes)),
+            "invalid pelvis basis")
+    determinant = (m[0]*(m[4]*m[8]-m[5]*m[7]) - m[1]*(m[3]*m[8]-m[5]*m[6]) + m[2]*(m[3]*m[7]-m[4]*m[6]))
+    require(abs(determinant-1)<.001, "reflected pelvis basis")
+    result = {}
+    for key in ("waist.left","waist.right"):
+        point = slot(row,key)["center"]
+        require(len(point)==3 and all(math.isfinite(x) for x in point),"invalid belt position")
+        world = [(x-y)/scale for x,y in zip(point,p,strict=True)]
+        result[key] = [dot(world,m[i::3]) for i in range(3)]
+    return result
+
+
+def verify_pelvis(data, settings):
+    expected = {item["id"]: editor_center(item) for item in settings["slots"]
+                if item["anchor"]=="NPC Pelvis [Pelv]" and item["id"] in ("waist.left","waist.right")}
+    require(len(expected)==2, "pelvis fixture requires both belt slots on the pelvis")
+    # The scene and the SDK can sample consecutive animation frames. Half
+    # a game unit is 1/16 of the default zone radius. Check settled poses.
+    errors = []
+    at = {key:pelvis_centers(data[key]) for key in
+          ("Before move","After move","Inside moved slot","Inside original slot")}
+    for key, local in at.items():
+        errors.append(math.dist(local["waist.left"],expected["waist.left"]))
+        if key in ("Before move","Inside original slot"):
+            errors.append(math.dist(local["waist.right"],expected["waist.right"]))
+    moved = at["After move"]["waist.right"]
+    require(math.dist(moved,expected["waist.right"]) > 8, "right belt slot never moved in pelvis space")
+    errors.append(math.dist(at["Inside moved slot"]["waist.right"],moved))
+    require(max(errors)<.5, f"pelvis-local belt position error {max(errors):.4f}")
+    print("measured belt motion on the player pelvis, maximum local deviation", round(max(errors),4))
+
+
+def draw_intervals(records):
+    """Driver publication timing only. These stamps cannot prove contact or a successful draw."""
+    phase = ""
+    last_press = None
+    for item in records:
+        if item["kind"] == "phase":
+            phase = item.get("name","")
+            if last_press and phase != "scenario: Draw " + last_press[0]:
+                last_press = None
+        elif item["kind"] == "driver":
+            if phase.startswith("scenario: Grip "):
+                last_press = phase.removeprefix("scenario: Grip "), item["at"]
+            elif last_press:
+                yield last_press[0], item["at"] - last_press[1]
+                last_press = None
+
+
+def verify_draw_gestures(data):
+    """Diagnose a long grip while its exact trace is available, even after an aborted scenario."""
+    for label,row in data.items():
+        if not label.startswith("Observe draw "):
+            continue
+        name = label.removeprefix("Observe draw ")
+        start = data.get("Observe overlap "+name)
+        require(start is not None, "no pre-grip contact sample for "+name)
+        related(start,row)
+        for current in (row,data.get("Observe equipped "+name)):
+            if current and current["eventSequence"] > start["eventSequence"]:
+                require(current["lastAction"]["action"] not in (5,6,7),
+                        "adjustment or reset instead of withdrawal: "+name)
+
+
+def verify_belt_motion(before, moved, reset, settings):
+    # VRIK can rotate or lower the entire pelvis when a weapon is drawn or
+    # stowed. Compare both slots on their shared bone. Require the authored
+    # separation as well as direction, so a mirrored position cannot pass.
+    def offset(row):
+        if "pelvis" in before:
+            centers = pelvis_centers(row)
+            left,right = centers["waist.left"],centers["waist.right"]
+        else:
+            left,right = [slot(row,"waist."+hand)["center"] for hand in ("left","right")]
+        return [r-l for r,l in zip(right,left,strict=True)]
+    start = editor_geometry(settings,before)
+    final = editor_geometry(settings,reset)
+    original = offset(before)
+    require(math.dist(original,offset(moved)) > 8, "no physical relocation relative to the other belt slot")
+    require(math.dist(original,offset(reset)) < 4, "reset missed authored direction")
+    print("waist separation before and after reset", round(start,4), round(final,4))
+
+
+def motion(data, settings):
     before, moving, changed, inside, reset, original = [data[key] for key in (
         "Before move","Moving","After move","Inside moved slot","After reset","Inside original slot")]
     transition(data, before, moving, changed, after=(inside, reset, original))
@@ -318,9 +441,8 @@ def motion(data):
     require(belt(before)["insideHands"] & 2 and belt(inside)["insideHands"] & 2, "hand did not reach zone")
     event(changed, 6, 2, 0, belt(changed))
     event(reset, 7, 2, 0, belt(reset))
-    require(math.dist(belt(before)["center"],belt(inside)["center"]) > 8, "no physical relocation")
+    verify_belt_motion(before, inside, original, settings)
     require(belt(original)["insideHands"] & 2, "original position unavailable")
-    require(math.dist(belt(before)["center"],belt(original)["center"]) < 4, "reset missed authored position")
     if "Equipped before moving" in data:
         base=0x12EB7
         equipped, drawn, released, stowed = [data[k] for k in ("Equipped before moving","Observe draw moved sword",
@@ -613,13 +735,13 @@ def editor_geometry(settings, row):
     return distance
 
 
-def verify_editor(run, data, path):
+def verify_editor(run, path):
     raw = path.read_bytes()
     winner = vfs_winner(run, "SKSE/Plugins/BodySlots/player-slots.json")
     require(hashlib.sha256(raw).hexdigest() == winner["sha256"],"VFS does not contain this export")
     settings = json.loads(raw)
-    for key in ("Before move","Inside original slot"):
-        print("verified editor export and waist spacing", key, round(editor_geometry(settings,data[key]),4))
+    print("verified exact settings in the active VFS", path.name)
+    return settings
 
 
 def verify_input(data, outside):
@@ -831,6 +953,17 @@ def verify_models(data, case):
         value = current.get("presentation")
         require(value == expected, f"{step} {key} expected model state {expected}, got {value}")
         scene_model(row,current,expected==2)
+    if case == "combined":
+        verify_models(data, "loadout")
+        verify_models(data, "potion")
+        for key in ("Equipped Reverse","Equipped Standard","Restored loadout"):
+            state(key,"potion-bag",2,"bodypouches2")
+        for key in ("Stow reloaded greatsword","Confirm withdrawal","Confirm inactive bag"):
+            state(key,"waist.left",2)
+            state(key,"waist.right",2)
+        retired_gear(data["Restored loadout"],data["Stow reloaded shield"])
+        retired_gear(data["Stow reloaded shield"],data["Stow reloaded greatsword"])
+        return
     if case == "loadout":
         if "Stow shield" in data:
             state("Stow shield","waist.left",2)
@@ -903,6 +1036,24 @@ NEXUS_DLLS = {
 }
 
 
+def verify_registrations(data, suite):
+    """A save reload or removing armor must not replace the four player slots."""
+    full = suite == "full"
+    first = data["Initial player"]
+    require(first["pouchFlags"] == int(full), "unexpected initial pouch filter or registration")
+    for label,row in data.items():
+        require(row["eitherHand"] is full and bool(row["pouchFlags"] & 1) is full and
+                row["slotCount"] == (5 if full else 4), "companion registration changed at "+label)
+        if full:
+            require(row["pouchForm"] == first["pouchForm"] and row["pouchForm"] & 0xFFFFFF == 0x803,
+                    "bag form changed at "+label)
+            require(bool(slot(row,"potion-bag","bodypouches2")["available"]) is row["pouchWorn"],
+                    "bag availability disagrees with worn armor at "+label)
+        else:
+            require(row["pouchFlags"] == row["pouchForm"] == 0 and not row["pouchWorn"], "unexpected bag at "+label)
+    print("verified stable player slots and companion registrations in",len(data),"observations")
+
+
 def verify_suite(run, initial, suite):
     """Correlate the Nexus DLLs, installed modules and live observer with one process."""
     require(suite in ("core", "full"), "unknown plugin combination")
@@ -969,6 +1120,20 @@ def verify_native_slots(run):
     print("verified identical vrikslots.ini before launch and before restoration", digest)
 
 
+def verify_managed(run, path):
+    """The queue closes after result.json is finalized. Match the outer runner's receipt."""
+    summary = load(path)
+    result = load(run/"result.json")
+    require(Path(summary["run"]).resolve()==run.resolve() and result["id"]==run.name and
+            result["admissionId"] and summary["admissionId"]==result["admissionId"],
+            "receipt for a different run")
+    require(summary["result"]==result["result"] and summary["launchNoticeClosed"] is True,
+            "missing queue closure or inconsistent final result")
+    require(summary["restored"] is True and result["restored"] is True and result["restoreErrors"]==[] and
+            result["saveCustody"]["status"]=="unchanged", "managed restore not verified")
+    print("managed receipt matches the restored run, original saves and closed queue request")
+
+
 def verify_exit(run):
     result = load(run / "result.json")
     require(result["scenarioResult"] == "passed", str(result.get("scenarioReason")))
@@ -987,35 +1152,60 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("run", type=Path)
     gear = {"sword":0x12EB7, "greatsword":0x1359D, "battleaxe":0x13980, "hammer":0x13981, "shield":0x12EB6}
-    parser.add_argument("--case", choices=[*gear, "move", "potion", "loose", "holder", "loadout", "cancel"], required=True)
+    parser.add_argument("--case", choices=[*gear, "move", "potion", "loose", "holder", "loadout", "combined", "cancel"], required=True)
     parser.add_argument("--window-proof", type=Path, help="owned WGC captures for bag or equipment views")
     parser.add_argument("--left", action="store_true")
     parser.add_argument("--left-handed", action="store_true", help="expect reversed controller to equipment mapping")
     parser.add_argument("--editor-settings", type=Path, help="verify the exact MorphBench export used for move")
+    parser.add_argument("--pelvis", action="store_true", help="require direct scene transforms for the move fixture")
     parser.add_argument("--models", action="store_true", help="require presentation evidence from the scene adapter")
     parser.add_argument("--input", action="store_true", help="require stationary actor and check any outside press")
+    parser.add_argument("--managed-result",type=Path,help="outer run --json receipt, including queue closure")
     parser.add_argument("--suite", choices=["core", "full"], help="check public Nexus DLLs and expected SKSE modules")
     parser.add_argument("--release", type=Path, help="directory of the packaged ZIPs and SHA256SUMS.txt")
     args = parser.parse_args()
-    if args.editor_settings and args.case != "move":
-        parser.error("--editor-settings requires --case move")
+    if (args.editor_settings or args.pelvis) and args.case != "move":
+        parser.error("--editor-settings and --pelvis require --case move")
     if args.left_handed and args.case!="loadout":
         parser.error("--left-handed requires --case loadout")
+    if args.managed_result:
+        verify_managed(args.run,args.managed_result)
     data = samples(args.run,args.left_handed)
     require(data, "no valid VRIF observations")
     if args.suite:
         verify_suite(args.run, data["Initial player"], args.suite)
+        verify_registrations(data,args.suite)
     if "pouchRecipe" in data["Initial player"]:
         bag_recipe(data["Initial player"])
+    verify_native_slots(args.run)
+    if args.release:
+        verify_release(args.run, args.release, data["Initial player"], args.editor_settings)
+    trace = args.run/"steps.jsonl"
+    if trace.exists():
+        with trace.open(encoding="utf-8") as events:
+            for name, seconds in draw_intervals(json.loads(line) for line in events if line.strip()):
+                print(f"last grip to first motion publication ({name}): {seconds:.3f} s")
+    verify_draw_gestures(data)
     hand = "left" if args.left else "right"
-    if args.case == "loadout":
+    if args.case == "combined":
+        require(not args.left and not cold_pair(args.run) and "Observe restored state" in data,
+                "combined requires a fresh right-handed save cycle")
+        require(any(s["name"]=="Independent Before grab potion" for s in load(args.run/"scenario.json")["steps"]),
+                "missing independent history for the combined test")
+        loadout(data)
+        potion(args.run,data,hand)
+        combined_stock(data)
+    elif args.case == "loadout":
         loadout(data,cold_pair(args.run))
     elif args.case == "cancel":
         cancelled(data)
     elif args.case == "move":
-        motion(data)
-        if args.editor_settings:
-            verify_editor(args.run, data, args.editor_settings)
+        config = args.editor_settings or (Path(__file__).resolve().parents[2] /
+                                            "main/resources/SKSE/Plugins/BodySlots/player-slots.json")
+        settings = verify_editor(args.run,config)
+        motion(data,settings)
+        if args.pelvis or "pelvis" in data["Initial player"]:
+            verify_pelvis(data,settings)
     elif args.case in ("potion","loose"):
         potion(args.run, data, hand, args.case=="loose")
     elif args.case == "holder":
@@ -1032,9 +1222,6 @@ def main():
         verify_models(data, args.case)
     if args.input:
         verify_input(data, any(s["name"]=="Before outside press" for s in load(args.run/"scenario.json")["steps"]))
-    verify_native_slots(args.run)
-    if args.release:
-        verify_release(args.run, args.release, data["Initial player"], args.editor_settings)
     verify_exit(args.run)
 
 

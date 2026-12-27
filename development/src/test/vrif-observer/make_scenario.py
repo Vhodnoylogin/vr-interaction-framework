@@ -39,9 +39,14 @@ def checkpoint_pair(ess):
 
 
 def build(sample, kind, offhand, bag_form, cycle, independent=None, relay=False, assigned=False, pair=False,
-          outside=False, look=False, mixed=False, mismatch=False, resume=None, left_handed=False, front_bag=False):
+          outside=False, look=False, mixed=False, mismatch=False, resume=None, left_handed=False, front_bag=False,
+          direct_grip=False):
     forms = {"left": 1, "right": 2}
     side = "left" if offhand else "right"
+    if direct_grip and (kind in ("holder","cancel") or kind=="move" and not assigned):
+        raise ValueError("direct grip requires a withdrawal")
+    if kind=="combined" and (offhand or not cycle or relay or look or independent is None):
+        raise ValueError("combined requires a new two-hand loadout, a save cycle and independent HIGGS samples")
     if kind=="loadout" and (offhand or relay or bag_form):
         raise ValueError("loadout drives both hands and both belt slots")
     if kind=="cancel" and (offhand or cycle or relay or bag_form or look):
@@ -73,7 +78,7 @@ def build(sample, kind, offhand, bag_form, cycle, independent=None, relay=False,
     if sample["args"]["request"] != {"targetFormId":20}:
         raise ValueError("expected the player")
     if independent is not None:
-        if kind not in ("potion","loose") or independent["tool"] != "test-extension" or (
+        if kind not in ("potion","loose","combined") or independent["tool"] != "test-extension" or (
                 independent["args"]["extension"], independent["args"]["operation"],
                 independent["args"]["request"]) != ("autotest.higgs","sample",{"targetFormId":20}):
             raise ValueError("expected a prepared AutotestHiggs player sample for the potion case")
@@ -182,7 +187,7 @@ def build(sample, kind, offhand, bag_form, cycle, independent=None, relay=False,
         load_state(label)
     # Controller coordinates are requests. Only the live contact sample can
     # establish that this press starts inside the intended zone.
-    contact = ("bodypouches2/potion-bag" if kind in ("potion","holder") else
+    contact = ("bodypouches2/potion-bag" if kind in ("potion","holder","combined") else
                "vrif.player/waist.left" if kind == "shield" else "vrif.player/waist.right")
     def inside(name, hand, **expected):
         check(name, **{"contact."+hand:contact}, **expected)
@@ -190,7 +195,16 @@ def build(sample, kind, offhand, bag_form, cycle, independent=None, relay=False,
         loc = (position, AWAY[1]) if hand=="left" else (AWAY[0],position)
         pose("Re-enter "+name,*loc,hand)
         inside("Observe overlap "+name, hand)
-        pose("Grip "+name,*loc,hand,grip=True,s=.10)
+        if direct_grip:
+            # Change only the Vive grip bit at the measured contact. A second
+            # no-motion platform interpolation can stretch a short grip into
+            # the 1.5 s adjustment gesture under I/O load. Keep the ordinary
+            # bounded controller motion (1 cm per frame) and release below.
+            frame = frame_at(loc)
+            frame[hand]["controller"]["pressed"] = 1 << 2
+            action("Grip "+name,"driver",dict(action="publish",frame=frame,holdSeconds=10),"published",True)
+        else:
+            pose("Grip "+name,*loc,hand,grip=True,s=.10)
         pose("Draw "+name,*AWAY,hand,grip=True,s=.45)
         check("Observe draw "+name)
         release = AWAY
@@ -207,8 +221,28 @@ def build(sample, kind, offhand, bag_form, cycle, independent=None, relay=False,
                 check("Still held "+name,**{"hands."+hand+".holding":True,"contact."+hand:""})
         pose("Release "+name,*release,hand)
         check("Observe equipped "+name)
+    def deposit(tag,base,target,**result):
+        point = (.29,1.06,-.32)
+        pose("Free right hand "+tag,right=point)
+        req = dict(action="create_fixture_reference", item=dict(plugin="Skyrim.esm",localId=f"{base:06X}"),
+                   quantityItems=1, referenceTag=tag, placement="settled reachable surface")
+        action("Place one "+tag,"platform",dict(operation="object.perform",request=req),limit=30)
+        check("Before grab "+tag)
+        # DevBench 1.43 reports no refs.quantityItems in VR. Require an
+        # exact reference and verify transfer quantities via the observer.
+        req = dict(action="place_fixture_reference_in_hand", hand="right", referenceTag=tag,
+                   keepGripClosed=True, settleSeconds=.7, requireQuantity=False)
+        action("Request HIGGS grip "+tag,"platform",dict(operation="object.perform",request=req),
+               "hand.matchesRequestedReference", True)
+        action("Read HIGGS hold "+tag,"papyrus",dict(action="call",script="HiggsVR",function="GetGrabbedObject",
+               args=[False],timeoutMs=3000))
+        check("Actual hold "+tag)
+        pose("Move held bottle "+tag,right=target,grip=True,s=.5)
+        inside("Observe in zone "+tag,"right")
+        pose("Release held object "+tag,right=target,s=.55)
+        check("Observe after release "+tag,**result)
     check("Initial player",availableSlots=4,leftHanded=left_handed)
-    if kind in ("potion","holder"):
+    if kind in ("potion","holder","combined"):
         if not bag_form or bag_form & 0xFFFFFF != 0x803:
             raise ValueError("supply the full BodyPouches.esp:803 FormID in this disposable load order")
         check("Confirm runtime bag",pouchForm=bag_form)
@@ -226,6 +260,18 @@ def build(sample, kind, offhand, bag_form, cycle, independent=None, relay=False,
             inspect_hip(False)
         pose("Wait for holder removal",s=.75)
         check("Confirm inactive bag",pouchFlags=1,pouchWorn=False,availableSlots=4)
+    def finish_pouch(reach_point):
+        draw("empty bag",reach_point)
+        check("Reject empty bag",pouchFlags=3,**{"lastAction.action":4,"lastAction.outcome":3,
+              "lastAction.physicalHand":forms[side],"lastAction.base":0})
+        reset_point=FRONT_BAG["right"] if front_bag else HIP
+        pose("Return to worn bag",right=reset_point,s=.5)
+        inside("Check filter contact","right")
+        pose("Hold for a new filter",right=reset_point,grip=True,s=3.4)
+        pose("Clear filter",right=reset_point,s=.5)
+        check("Confirm filter reset",pouchFlags=1,pouchWorn=True,
+              **{"lastAction.action":7,"lastAction.outcome":2})
+        remove_bag(73 if look else None)
     if kind == "cancel":
         for hand in ("left","right"):
             contact="vrif.player/chest."+hand
@@ -246,7 +292,7 @@ def build(sample, kind, offhand, bag_form, cycle, independent=None, relay=False,
             check("After cancel "+hand,**{"contact."+hand:"","hands."+hand+".grip":False})
             pose("Return to chest "+hand,*CHEST,hand,s=.55)
             inside("Unchanged chest "+hand,hand)
-    elif kind == "loadout":
+    elif kind in ("loadout","combined"):
         # Stow in two persistent VRIF zones, equip in reverse, then put the
         # same originals back and switch hands. No test-side re-equipping.
         def put(label,gear,logical,position):
@@ -276,6 +322,13 @@ def build(sample, kind, offhand, bag_form, cycle, independent=None, relay=False,
             for gear,hand,position in (("greatsword","right",POSE),("shield","left",LEFT_BELT)):
                 item(gear,"Skyrim.esm",GEAR[gear],GEAR[gear])
                 put(gear,gear,hand,position)
+            if kind=="combined":
+                # Both hands are free. Bind both weapons before storing the bottle so
+                # the three bindings must survive the same save and load.
+                contact="bodypouches2/potion-bag"
+                deposit("potion",0x3EADD,HIP,pouchFlags=3)
+                pose("Leave filled pouch",s=.6)
+                contact="vrif.player/waist.left"
             draw("main shield",LEFT_BELT_CROSS,"right")
             contact="vrif.player/waist.right"
             draw("offhand greatsword",RIGHT_BELT_CROSS_ARMED,"left")
@@ -294,6 +347,15 @@ def build(sample, kind, offhand, bag_form, cycle, independent=None, relay=False,
             pose("Settle restored loadout",s=1.)
             check("Restored loadout",**{"sourceEquipment.left":GEAR["greatsword"],
                   "sourceEquipment.right":GEAR["shield"]})
+            if kind=="combined":
+                put("reloaded shield","shield","right",LEFT_BELT_CROSS_ARMED)
+                put("reloaded greatsword","greatsword","left",POSE)
+                contact="bodypouches2/potion-bag"
+                draw("potion",HIP)
+                check("Confirm withdrawal",pouchWorn=True,pouchFlags=3,privateCount=0,
+                      **{"lastAction.action":8,"lastAction.outcome":2,
+                         "lastAction.physicalHand":2,"lastAction.base":0x3EADD})
+                finish_pouch(HIP)
     elif kind == "move":
         moved = (.35,.92,-.17)
         if assigned:
@@ -347,27 +409,7 @@ def build(sample, kind, offhand, bag_form, cycle, independent=None, relay=False,
     elif kind in ("potion","loose"):
         target = HIP if kind=="potion" else POSE
         expected = dict(pouchFlags=3) if kind=="potion" else dict(pouchFlags=0,eitherHand=False,slotCount=4)
-        def deposit(tag,base,**result):
-            point = (.29,1.06,-.32)
-            pose("Free right hand "+tag,right=point)
-            req = dict(action="create_fixture_reference", item=dict(plugin="Skyrim.esm",localId=f"{base:06X}"),
-                       quantityItems=1, referenceTag=tag, placement="settled reachable surface")
-            action("Place one "+tag,"platform",dict(operation="object.perform",request=req),limit=30)
-            check("Before grab "+tag)
-            # DevBench 1.43 reports no refs.quantityItems in VR. Require an
-            # exact reference and verify transfer quantities via the observer.
-            req = dict(action="place_fixture_reference_in_hand", hand="right", referenceTag=tag,
-                       keepGripClosed=True, settleSeconds=.7, requireQuantity=False)
-            action("Request HIGGS grip "+tag,"platform",dict(operation="object.perform",request=req),
-                   "hand.matchesRequestedReference", True)
-            action("Read HIGGS hold "+tag,"papyrus",dict(action="call",script="HiggsVR",function="GetGrabbedObject",
-                   args=[False],timeoutMs=3000))
-            check("Actual hold "+tag)
-            pose("Move held bottle "+tag,right=target,grip=True,s=.5)
-            inside("Observe in zone "+tag,"right")
-            pose("Release held object "+tag,right=target,s=.55)
-            check("Observe after release "+tag,**expected,**result)
-        deposit("potion",0x3EADD)
+        deposit("potion",0x3EADD,target,**expected)
         if front_bag:
             inside("Grip filled pouch here","right",pouchFlags=3)
             pose("Hold filled pouch",right=HIP,grip=True,s=1.9)
@@ -386,7 +428,7 @@ def build(sample, kind, offhand, bag_form, cycle, independent=None, relay=False,
             # independent of any later interaction with that loose bottle.
             save_state()
         if mismatch:
-            deposit("magicka",0x3EAE0,**{"lastAction.action":2,"lastAction.outcome":3,
+            deposit("magicka",0x3EAE0,target,**expected,**{"lastAction.action":2,"lastAction.outcome":3,
                                          "lastAction.base":0x3EAE0,"rejectedWorld.loaded":True})
             # The loose bottle at the palm can leave WSActivateRollover
             # open. Move both unpressed hands clear. Never dismiss the
@@ -409,17 +451,7 @@ def build(sample, kind, offhand, bag_form, cycle, independent=None, relay=False,
             draw("stronger bottle",reach_point)
             check("Confirm stronger withdrawal", pouchFlags=3, **{"lastAction.action":8,"lastAction.outcome":2,
                  "lastAction.physicalHand":forms[side],"lastAction.base":0x3EADE})
-        draw("empty bag",reach_point)
-        check("Reject empty bag",pouchFlags=3,**{"lastAction.action":4,"lastAction.outcome":3,
-              "lastAction.physicalHand":forms[side],"lastAction.base":0})
-        reset_point=FRONT_BAG["right"] if front_bag else HIP
-        pose("Return to worn bag",right=reset_point,s=.5)
-        inside("Check filter contact","right")
-        pose("Hold for a new filter",right=reset_point,grip=True,s=3.4)
-        pose("Clear filter",right=reset_point,s=.5)
-        check("Confirm filter reset",pouchFlags=1,pouchWorn=True,
-              **{"lastAction.action":7,"lastAction.outcome":2})
-        remove_bag(73 if look else None)
+        finish_pouch(reach_point)
     else:
         base = GEAR[kind]
         item(kind,"Skyrim.esm",base,base)
@@ -487,11 +519,27 @@ def build(sample, kind, offhand, bag_form, cycle, independent=None, relay=False,
     return scn
 
 
+def expect_suite(scenario, suite, case=None, left=False):
+    """Fail before fixture creation if the selected profile has the wrong consumers."""
+    if suite not in ("core", "full"):
+        raise ValueError("unknown plugin combination")
+    full = suite == "full"
+    if full and case in ("cancel","loose"):
+        raise ValueError(case+" requires the standalone suite")
+    if not full and (case in ("potion","holder","loadout","combined","greatsword","battleaxe","hammer")
+                     or case=="shield" and not left):
+        raise ValueError(case+" requires a companion in this configuration")
+    initial = next(row for row in scenario["steps"] if row["name"]=="Initial player")
+    for key, value in (("slotCount",5 if full else 4), ("pouchFlags",int(full)), ("eitherHand",full)):
+        initial["assert"].append(dict(path="result."+key,equals=value))
+
+
 def main():
     parser = ArgumentParser(description=__doc__)
     parser.add_argument("packet",type=Path)
     parser.add_argument("output",type=Path)
-    parser.add_argument("--case",choices=[*GEAR, "move", "potion", "loose", "holder", "loadout", "cancel"],required=True)
+    parser.add_argument("--case",choices=[*GEAR, "move", "potion", "loose", "holder", "loadout", "combined", "cancel"],required=True)
+    parser.add_argument("--suite", choices=["core","full"], help="check companion registrations before any items are added")
     parser.add_argument("--left",action="store_true")
     parser.add_argument("--cycle",action="store_true")
     parser.add_argument("--resume",type=Path,help="loadout only, use prior disposable ESS with SKSE sidecar")
@@ -504,13 +552,17 @@ def main():
     parser.add_argument("--mixed",action="store_true",help="verify effect matching, weakest first, magicka and poison left alone")
     parser.add_argument("--front-bag",action="store_true",help="move the filled pouch forward using an actual grip before saving")
     parser.add_argument("--mismatch",action="store_true",help="release a magicka bottle after assigning healing")
+    parser.add_argument("--direct-grip",action="store_true",
+                        help="press the Vive grip at confirmed contact and immediately start the bounded draw")
     parser.add_argument("--bag-form",type=lambda x:int(x,0))
     parser.add_argument("--higgs-packet",type=Path,help="also sample an independent prepared AutotestHiggs plugin")
     args = parser.parse_args()
     sample = json.loads((args.packet/"scenario.json").read_bytes())["steps"][0]
     independent = json.loads((args.higgs_packet/"scenario.json").read_bytes())["steps"][0] if args.higgs_packet else None
     result = build(sample,args.case,args.left,args.bag_form,args.cycle,independent,args.relay,args.assigned,
-                   args.pair,args.outside,args.look,args.mixed,args.mismatch,args.resume,args.left_handed,args.front_bag)
+                   args.pair,args.outside,args.look,args.mixed,args.mismatch,args.resume,args.left_handed,args.front_bag,args.direct_grip)
+    if args.suite:
+        expect_suite(result,args.suite,args.case,args.left)
     with args.output.open("x",encoding="utf-8",newline="\n") as file:
         json.dump(result,file,indent=2)
         file.write("\n")

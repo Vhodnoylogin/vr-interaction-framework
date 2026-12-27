@@ -11,11 +11,12 @@ import unittest
 import zipfile
 
 sys.path.insert(0,str(Path(__file__).resolve().parent))
-from make_scenario import build
+from make_scenario import build, expect_suite
 from verify_run import independent_potion, check_layout, editor_geometry, verify_models, pair_stock, restored_sample, verify_release
+from verify_run import draw_intervals, verify_registrations, verify_pelvis, verify_belt_motion, verify_managed, verify_draw_gestures
 from verify_run import verify_input, check_contact, verify_window_frame, mixed_potion
 from verify_run import mounted_gear, retired_gear, loose_potion, wrong_effect, verify_loadout, bag_recipe
-from verify_run import cold_pair, cancelled, presented_hands, bag_motion, verify_suite, NEXUS_DLLS
+from verify_run import cold_pair, cancelled, presented_hands, bag_motion, verify_suite, NEXUS_DLLS, combined_stock
 
 BASE = 0x3EADD
 
@@ -70,6 +71,119 @@ class Evidence(unittest.TestCase):
                 self.assertRaises(ValueError,bag_recipe,bad)
             recipe["ingredients"][0]["quantity"]=2
             self.assertRaises(ValueError,bag_recipe,row)
+
+    def test_driver_timing_pairs_only_adjacent_gestures(self):
+        def phase(name):
+            return dict(kind="phase",name="scenario: "+name)
+        def frame(t):
+            return dict(kind="driver",at=t)
+        trace = [phase("Grip shield"),frame(1),frame(1.25),phase("Draw shield"),
+                 dict(kind="status"),frame(1.75),frame(2),phase("Release shield"),frame(3),
+                 phase("Grip sword"),frame(4),phase("Draw greatsword"),frame(5),
+                 phase("Grip potion"),frame(6),phase("Stop"),phase("Draw potion"),frame(7),
+                 phase("Grip bottle"),frame(8),phase("Draw bottle"),frame(8.125),
+                 phase("Grip interrupted"),frame(9)]
+        self.assertEqual(list(draw_intervals(trace)),[("shield",.5),("bottle",.125)])
+
+    def test_long_grip_during_draw(self):
+        common=dict(vrifGeneration=1,vrifEpoch=1,lifecycleEpoch=1,process={"pid":1})
+        before=dict(common,eventSequence=1,vrifFrame=2,lastAction={"action":3})
+        drawn=dict(common,eventSequence=2,vrifFrame=3,lastAction={"action":4})
+        released=dict(common,eventSequence=2,vrifFrame=4,lastAction={"action":4})
+        data={"Observe overlap sword":before,"Observe draw sword":drawn,"Observe equipped sword":released}
+        verify_draw_gestures(data)
+        for gesture in (5,6,7):
+            drawn["lastAction"]["action"]=gesture
+            self.assertRaisesRegex(ValueError,"instead of withdrawal",verify_draw_gestures,data)
+        drawn["lastAction"]["action"]=4
+        released["lastAction"]["action"]=6
+        self.assertRaisesRegex(ValueError,"instead of withdrawal",verify_draw_gestures,data)
+
+    def test_direct_grip_preserves_contact(self):
+        import math
+        args=(sample("vrif.player-slots"),"loadout",False,None,True)
+        standard=build(*args)
+        direct=build(*args,direct_grip=True)
+        grips=0
+        for i,(a,b) in enumerate(zip(standard["steps"],direct["steps"],strict=True)):
+            if a==b:
+                continue
+            grips+=1
+            self.assertTrue(a["name"].startswith("Grip "))
+            self.assertEqual(a["name"],b["name"])
+            self.assertEqual((b["tool"],b["args"]["action"]),("driver","publish"))
+            frame=b["args"]["frame"]
+            req=a["args"]["request"]
+            hand=req["hand"]
+            other="right" if hand=="left" else "left"
+            for key,field in ((hand,"trackingPosition"),(other,"otherHandPosition"),("hmd","referenceHeadPosition")):
+                pose=frame[key]
+                expected=req[field]["xyz"]
+                self.assertEqual(pose["matrix"][3::4],list(expected))
+                self.assertEqual(pose["controller"]["pressed"],4 if key==hand else 0)
+                self.assertEqual(pose["controller"]["touched"],0)
+                self.assertTrue(all(math.isfinite(x) for x in pose["matrix"]))
+            previous=direct["steps"][i-1]
+            self.assertIn("result.contact."+hand,[x["path"] for x in previous["assert"]])
+            following=direct["steps"][i+1]
+            self.assertEqual(following["tool"],"platform")
+            self.assertEqual(following["args"]["request"]["grip"],"closed")
+            self.assertEqual(following["args"]["request"]["hand"],hand)
+        self.assertEqual(grips,4)
+        self.assertRaises(ValueError,build,args[0],"cancel",False,None,False,direct_grip=True)
+
+    def test_combined_scenario(self):
+        vrif=sample("vrif.player-slots")
+        observer=sample("autotest.higgs")
+        case=build(vrif,"combined",False,0xA000803,True,observer)
+        names=[q["name"] for q in case["steps"]]
+        self.assertEqual(len(set(names)),len(names))
+        ordered=["Worn bag and slot","Stow greatsword","Stow shield","Independent Observe after release potion",
+                 "Equipped Reverse","Save disposable state","Equipped Standard","Load disposable state",
+                 "Independent Observe restored state","Restored loadout","Stow reloaded shield",
+                 "Stow reloaded greatsword","Independent Observe draw potion","Confirm withdrawal",
+                 "Confirm filter reset","Confirm inactive bag"]
+        self.assertEqual([k for k in names if k in ordered],ordered)
+        contacts={q["name"]:item["equals"] for q in case["steps"] for item in q.get("assert",[])
+                  if ".contact." in item["path"]}
+        self.assertEqual(contacts["Observe in zone potion"],"bodypouches2/potion-bag")
+        self.assertEqual(contacts["Observe overlap main shield"],"vrif.player/waist.left")
+        self.assertEqual(contacts["Contact reloaded greatsword"],"vrif.player/waist.right")
+        self.assertEqual(contacts["Observe overlap potion"],"bodypouches2/potion-bag")
+        for form,cycle,higgs in ((None,True,observer),(0xA000803,False,observer),(0xA000803,True,None)):
+            self.assertRaises(ValueError,build,vrif,"combined",False,form,cycle,higgs)
+
+    def test_combined_stock(self):
+        bag,shield,blade=0xA000803,0x12EB6,0x1359D
+        data={"Initial player":{"pouchForm":bag}}
+        names=("Observe after release potion","Equipped Reverse","Equipped Standard","Restored loadout",
+               "Stow reloaded shield","Stow reloaded greatsword","Observe overlap potion",
+               "Confirm withdrawal","Confirm filter reset","Confirm inactive bag")
+        for i,key in enumerate(names):
+            epoch=1+int(i>=3)
+            data[key]=dict(eitherHand=True,pouchForm=bag,pouchWorn=i<9,pouchFlags=3 if i<8 else 1,
+                           slots=[dict(provider="vrif.player",id="waist."+side,instance=n,assignment=form)
+                                  for n,side,form in ((11,"left",shield),(12,"right",blade))],
+                           counts={str(bag):1,str(shield):1,str(blade):1,str(0x3EADD):int(i<7)},
+                           equipment={"left":0,"right":0},privateCount=0,process={"pid":12},
+                           vrifEpoch=epoch,vrifGeneration=epoch,lifecycleEpoch=epoch,vrifFrame=i+20)
+        for key,hand,base,instance in ((names[4],2,shield,11),(names[5],1,blade,12)):
+            data[key]["lastAction"]=dict(action=3,outcome=2,physicalHand=hand,base=base,instance=instance,
+                                        epoch=2,generation=2,frame=22)
+        with contextlib.redirect_stdout(io.StringIO()):
+            combined_stock(data)
+        for i,field,value in ((6,"pouchWorn",False),(2,"eitherHand",False),(3,"pouchForm",bag+1),
+                              (3,"pouchFlags",1),(8,"privateCount",1),(9,"pouchWorn",True),(7,"vrifFrame",18)):
+            bad=deepcopy(data)
+            bad[names[i]][field]=value
+            self.assertRaises(ValueError,combined_stock,bad)
+        for form in (bag,shield,blade,0x3EADD):
+            bad=deepcopy(data)
+            bad["Equipped Standard"]["counts"][str(form)]=0
+            self.assertRaises(ValueError,combined_stock,bad)
+        bad=deepcopy(data)
+        bad["Confirm withdrawal"]["slots"][0]["assignment"]=0
+        self.assertRaises(ValueError,combined_stock,bad)
 
     def test_loadout(self):
         seq=build(sample("vrif.player-slots"),"loadout",False,None,True,look=True)
@@ -527,6 +641,64 @@ class Evidence(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     verify_input({**data,key:value},True)
 
+    def test_suite_preflight(self):
+        for suite,full in (("core",False),("full",True)):
+            fixture=build(sample("vrif.player-slots"),"sword",False,None,False)
+            expect_suite(fixture,suite)
+            first=next(row for row in fixture["steps"] if row["name"]=="Initial player")
+            checks={item["path"]:item["equals"] for item in first["assert"]}
+            self.assertEqual(checks["result.slotCount"],4+full)
+            self.assertEqual(checks["result.pouchFlags"],int(full))
+            self.assertIs(checks["result.eitherHand"],full)
+            self.assertEqual(checks["result.availableSlots"],4)
+        self.assertRaises(ValueError,expect_suite,fixture,"other")
+
+    def test_reject_incompatible_suite_before_launch(self):
+        for case in ("cancel","loose"):
+            self.assertRaisesRegex(ValueError,"standalone",expect_suite,{},"full",case)
+        for case in ("potion","holder","combined","loadout","greatsword","battleaxe","hammer","shield"):
+            self.assertRaisesRegex(ValueError,"companion",expect_suite,{},"core",case)
+        shield=build(sample("vrif.player-slots"),"shield",True,None,False)
+        expect_suite(shield,"core","shield",True)
+
+    def test_queue_receipt(self):
+        with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()):
+            root=Path(tmp).resolve()
+            receipt=root/"managed.json"
+            result=dict(id=root.name,admissionId="same",result="failed",restored=True,restoreErrors=[],
+                        saveCustody={"status":"unchanged"})
+            (root/"result.json").write_text(json.dumps(result))
+            summary=dict(run=str(root),admissionId="same",result="failed",restored=True,launchNoticeClosed=True)
+            receipt.write_text(json.dumps(summary))
+            verify_managed(root,receipt)
+            for changed in ({"launchNoticeClosed":False},{"restored":False},{"result":"passed"},
+                            {"run":str(root.parent)},{"admissionId":"other"}):
+                receipt.write_text(json.dumps({**summary,**changed}))
+                self.assertRaises(ValueError,verify_managed,root,receipt)
+            receipt.write_text(json.dumps(summary))
+            for changed in ({"restoreErrors":["error"]},{"saveCustody":{"status":"pending"}}):
+                (root/"result.json").write_text(json.dumps({**result,**changed}))
+                self.assertRaises(ValueError,verify_managed,root,receipt)
+
+    def test_consumer_registrations_survive_reload(self):
+        off=dict(eitherHand=True,slotCount=5,pouchFlags=1,pouchForm=0x0A000803,pouchWorn=False,
+                 slots=[dict(provider="bodypouches2",id="potion-bag",available=False)])
+        on=deepcopy(off)
+        on.update(pouchWorn=True,pouchFlags=3)
+        on["slots"][0]["available"]=True
+        snapshots={"Initial player":off,"Observe restored state":on,"Confirm inactive bag":off}
+        with contextlib.redirect_stdout(io.StringIO()):
+            verify_registrations(snapshots,"full")
+        for change in (dict(pouchFlags=0),dict(slotCount=4),dict(eitherHand=False),dict(pouchForm=0xB000803),
+                       dict(pouchWorn=False)):
+            bad=deepcopy(snapshots)
+            bad["Observe restored state"].update(change)
+            self.assertRaises(ValueError,verify_registrations,bad,"full")
+        core=dict(eitherHand=False,slotCount=4,pouchFlags=0,pouchForm=0,pouchWorn=False)
+        with contextlib.redirect_stdout(io.StringIO()):
+            verify_registrations({"Initial player":core},"core")
+        self.assertRaises(ValueError,verify_registrations,{"Initial player":core,"Equipped":on},"core")
+
     def test_loaded_suite(self):
         with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()):
             root = Path(tmp)
@@ -676,6 +848,51 @@ class Evidence(unittest.TestCase):
             data["Observe stow shield"]=snapshot(value)
             with self.assertRaises(ValueError):
                 verify_models(data,"shield")
+
+    def test_reset_relative_to_bone(self):
+        # A horizontal 90 degree rotation, scale and vertical displacement.
+        # The old absolute comparison failed on the displaced pelvis.
+        settings={"slots":[dict(id="waist."+side,position=[x,14,0],radius=8,anchor="NPC Pelvis [Pelv]")
+                           for side,x in (("left",-13),("right",13))]}
+        def frame(z,right=13):
+            return dict(pelvis=dict(name="NPC Pelvis [Pelv]",position=[150,20,z],scale=2,
+                                     matrix=[0,-1,0,1,0,0,0,0,1]),
+                        slots=[dict(id="waist."+side,provider="vrif.player",center=[122,20+x*2,z],radius=16)
+                               for side,x in (("left",-13),("right",right))])
+        a,b,c,d=frame(100),frame(97,24),frame(95,24),frame(94)
+        data=dict(zip(("Before move","After move","Inside moved slot","Inside original slot"),(a,b,c,d)))
+        with contextlib.redirect_stdout(io.StringIO()):
+            verify_belt_motion(a,c,d,settings)
+            verify_pelvis(data,settings)
+            rotated=deepcopy(data)
+            reset=rotated["Inside original slot"]
+            reset["pelvis"]["matrix"]=[1,0,0,0,1,0,0,0,1]
+            for entry,x in zip(reset["slots"],(-13,13)):
+                entry["center"]=[150+2*x,48,94]
+            verify_belt_motion(a,c,reset,settings)
+            verify_pelvis(rotated,settings)
+            legacy=deepcopy(data)
+            for row in legacy.values():
+                del row["pelvis"]
+            verify_belt_motion(legacy["Before move"],legacy["Inside moved slot"],legacy["Inside original slot"],settings)
+        # Translating the entire actor cannot masquerade as moving one slot.
+        self.assertRaises(ValueError,verify_belt_motion,a,frame(70),d,settings)
+        self.assertRaises(ValueError,verify_belt_motion,a,c,frame(94,16),settings)
+        self.assertRaises(ValueError,verify_belt_motion,a,c,frame(94,-39),settings)
+        for change in ({"scale":0},{"scale":float("nan")},{"name":"wrong bone"},
+                       {"matrix":[1,0,0,0,1,0,0,0,-1]},{"matrix":[0]*9},{"position":[0,0,0]}):
+            bad=deepcopy(data)
+            bad["Inside original slot"]["pelvis"].update(change)
+            self.assertRaises(ValueError,verify_pelvis,bad,settings)
+        bad=deepcopy(data)
+        # A common unrequested offset keeps the spacing, but the absolute
+        # calibration against the independent bone matrix must still fail.
+        for row in bad["Inside original slot"]["slots"]:
+            row["center"][0]+=3
+        self.assertRaises(ValueError,verify_pelvis,bad,settings)
+        bad=deepcopy(data)
+        bad["Inside moved slot"]["slots"][1]["center"][1]+=3
+        self.assertRaises(ValueError,verify_pelvis,bad,settings)
 
     def test_morphbench_export(self):
         left = dict(id="waist.left", anchor="Pelvis", position=[-12.5,14,0], rotation=[0,0,90],
