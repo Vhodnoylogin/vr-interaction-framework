@@ -1,0 +1,501 @@
+#include "service.h"
+#include "gestures.h"
+#include "native_grip.h"
+#include "backend.h"
+#include "config.h"
+#include "runtime.h"
+#include "instances.h"
+#include "runtime_saved.h"
+#include "validation.h"
+#include "higgs_stock_grab.h"
+#include <chrono>
+#include <fstream>
+#include <mutex>
+#include <string>
+#include <utility>
+
+extern "C" const body_slots::Api* BS_CALL BodySlots_QueryInterface(std::uint32_t, std::uint32_t) noexcept;
+extern "C" const body_slots::ConfigurationApi* BS_CALL BodySlots_QueryConfigurationInterface(std::uint32_t, std::uint32_t) noexcept;
+extern "C" const body_slots::InstanceApi* BS_CALL BodySlots_QueryInstanceInterface(std::uint32_t, std::uint32_t) noexcept;
+extern "C" const body_slots::InstanceConfigurationApi* BS_CALL BodySlots_QueryInstanceConfigurationInterface(std::uint32_t, std::uint32_t) noexcept;
+
+namespace body_slots::player {
+namespace {
+using Action = PlayerAction;
+using Result = PlayerOutcome;
+using Id = std::uint32_t;
+using Handle = std::uint64_t;
+using Clock = std::chrono::steady_clock;
+const Api& registry() { return *BodySlots_QueryInterface(1, sizeof(Api)); }
+const InstanceApi& instances() { return *BodySlots_QueryInstanceInterface(1, sizeof(InstanceApi)); }
+const InstanceConfigurationApi& editor() { return *BodySlots_QueryInstanceConfigurationInterface(1, sizeof(InstanceConfigurationApi)); }
+const StockGrabApi3& grab() {
+    return *reinterpret_cast<const StockGrabApi3*>(game::QueryStockGrabApi(kStockGrabConfiguredApiVersion, sizeof(StockGrabApi3)));
+}
+struct Entry {
+    PlayerSlot slot{};
+    Handle writer{}, revision{}, instance{};
+    Id assigned{};
+};
+struct Pending {
+    Handle instance{}, epoch{}, frame{}, anchor{}, body{}, revision{};
+    Id side{}, device{}, armor{};
+    StockGrabIdentity object{};
+    StockGrabRequest request{};
+    bool submitted{};
+};
+struct Snapshot {
+    PlayerView header{sizeof(PlayerView), kPlayerApiVersion};
+    std::array<PlayerSlotState, kMaxPlayerSlots> rows{};
+};
+struct State {
+    std::mutex publication;
+    Snapshot published;
+    std::vector<Entry> entries;
+    PlayerEquipment adapter{};
+    Handle generation{}, reader{}, customizer{}, sequence{};
+    PlayerEvent latest{};
+    Clock::time_point refresh{};
+    std::array<Gesture, 2> gestures{};
+    std::array<RuntimeRecord, kMaxInstances> records{};
+    Pending pending{};
+    bool started{}, closed{}, leftHanded{};
+    void cancel() {
+        gestures = {};
+        for (auto& grip : nativeGrip) grip.reset();
+        pending = {};
+        refresh = {};
+    }
+    void invalidate() {
+        cancel();
+        std::lock_guard guard(publication);
+        published.header = {sizeof(PlayerView), kPlayerApiVersion};
+    }
+};
+State& state() { static State data; return data; }
+bool available(const Target& target, const StockGrabFrame& frame) {
+    const auto armor = target.slot->requiredArmor;
+    if (target.row->epoch != frame.epoch || target.row->frame != frame.frame ||
+        target.row->availability || !target.row->anchorGeneration ||
+        target.row->binding.requiredEquipmentFormId != armor) return false;
+    return !armor || grab().ValidateEquipment(frame.epoch, frame.frame, armor) == Status::Ok;
+}
+Status add(const PlayerSlot& slot, bool external) {
+    auto& data = state();
+    const auto& d = slot.definition;
+    if (data.closed) return Status::Unavailable;
+    if (data.entries.size() == kMaxPlayerSlots) return Status::LimitExceeded;
+    if (slot.structSize != sizeof(slot) || slot.flags > 1 || slot.priority < -100 || slot.priority > 100 ||
+        detail::ValidateDefinition(d) != Status::Ok || !slot.label[0] || !std::memchr(slot.label, 0, sizeof(slot.label)))
+        return Status::InvalidArgument;
+    if (external && (!std::strcmp(d.provider, kOwner) || !slot.Accept || !slot.Choose || !slot.DidStore || !slot.Clear))
+        return Status::InvalidArgument;
+    SlotVisualSpec visual{sizeof(SlotVisualSpec)};
+    std::memcpy(visual.holderModel, slot.holder, sizeof(slot.holder));
+    if (detail::ValidateRuntimeVisual(visual) != Status::Ok) return Status::InvalidArgument;
+    Handle writer{};
+    for (auto& other : data.entries) {
+        if (std::strcmp(d.provider, other.slot.definition.provider)) continue;
+        if (!std::strcmp(d.key, other.slot.definition.key)) return Status::Conflict;
+        writer = other.writer;
+    }
+    data.entries.reserve(kMaxPlayerSlots);
+    const bool first = !writer;
+    if (first) {
+        const auto status = registry().RegisterClient(d.provider, &writer);
+        if (status != Status::Ok) return status;
+    }
+    SlotRecord committed{};
+    const auto result = registry().UpsertDefinition(writer, &d, 0, &committed);
+    if (result != Status::Ok) {
+        if (first) registry().ReleaseClient(writer);
+        return result;
+    }
+    data.entries.push_back({slot, writer, committed.definitionRevision});
+    return Status::Ok;
+}
+Status BS_CALL registerSlot(const PlayerSlot* spec) noexcept {
+    try { return spec ? add(*spec, true) : Status::InvalidArgument; }
+    catch (...) { return Status::InternalError; }
+}
+Status BS_CALL registerEquipment(const PlayerEquipment* spec) noexcept {
+    if (!spec || spec->structSize != sizeof(*spec) || spec->reserved ||
+        !spec->Prepare || !spec->Original || !spec->Update) return Status::InvalidArgument;
+    auto& data = state();
+    if (data.closed) return Status::Unavailable;
+    if (data.adapter.Prepare) return Status::Conflict;
+    data.adapter = *spec;
+    return Status::Ok;
+}
+Status BS_CALL copyState(PlayerSlotState* rows, Id capacity, PlayerView* view) noexcept {
+    if (!view || view->structSize != sizeof(*view) || view->version != kPlayerApiVersion ||
+        view->reserved || (capacity && !rows)) return Status::InvalidArgument;
+    auto& data = state();
+    std::lock_guard guard(data.publication);
+    const auto& snapshot = data.published;
+    *view = snapshot.header;
+    if (!view->epoch || !view->frame) return Status::Unavailable;
+    if (view->count > capacity) return Status::BufferTooSmall;
+    if (view->count) std::copy_n(snapshot.rows.begin(), view->count, rows);
+    return Status::Ok;
+}
+const PlayerApi api{sizeof(PlayerApi), kPlayerApiVersion, registerSlot, registerEquipment, copyState};
+
+bool bind(Entry& e, Handle generation) {
+    const auto& d = e.slot.definition;
+    InstanceSpec spec{sizeof(InstanceSpec), kInstanceActive};
+    std::memcpy(spec.equipmentKey, "wearer", 7);
+    std::memcpy(spec.slotKey, d.key, sizeof(d.key));
+    std::memcpy(spec.definitionKey, d.key, sizeof(d.key));
+    std::memcpy(spec.definitionProvider, d.provider, sizeof(d.provider));
+    spec.definitionRevision = e.revision;
+    spec.binding = static_cast<Id>(InstanceBinding::BodyAnchor);
+    InstanceRecord installed{sizeof(InstanceRecord)};
+    if (instances().UpsertInstance(e.writer, &spec, generation, 0, &installed) != Status::Ok) return false;
+    const auto handle = installed.instanceHandle;
+    const auto& rt = detail::GetRuntimeApi();
+    if (e.slot.requiredArmor) {
+        RuntimeBindingSpec binding{sizeof(RuntimeBindingSpec), static_cast<Id>(RuntimeBindingKind::BodyNode), e.slot.requiredArmor};
+        if (rt.SetBinding(e.writer, handle, &binding) != Status::Ok) {
+            instances().RemoveInstance(e.writer, handle, generation, installed.instanceRevision);
+            return false;
+        }
+    }
+    if (e.slot.holder[0]) {
+        SlotVisualSpec visual{sizeof(SlotVisualSpec)};
+        std::memcpy(visual.holderModel, e.slot.holder, sizeof(visual.holderModel));
+        if (rt.SetVisual(e.writer, handle, &visual) != Status::Ok) backend::log("Could not attach holder");
+    }
+    e.instance = handle;
+    return true;
+}
+bool edit(const RuntimeView& view, const RuntimeRecord& row, const float* hand, bool clear) {
+    const auto& instance = row.configured.instance;
+    const auto& d = instance.effective;
+    InstanceCustomization spec{sizeof(InstanceCustomization)};
+    spec.key.instance = instance.key;
+    std::memcpy(spec.key.definitionKey, instance.definitionKey, sizeof(instance.definitionKey));
+    std::memcpy(spec.key.definitionProvider, instance.definitionProvider, sizeof(instance.definitionProvider));
+    auto& data = state();
+    if (clear && !(row.configured.instanceCustomizationMask & CustomizePosition)) return true;
+    spec.fieldMask = clear ? row.configured.instanceCustomizationMask & ~CustomizePosition :
+                            row.configured.instanceCustomizationMask | CustomizePosition;
+    if (!spec.fieldMask)
+        return editor().ClearCustomization(data.customizer, &spec.key, view.saveGeneration, view.viewRevision) == Status::Ok;
+    if (!clear && !relocate(row, hand, spec.position)) return false;
+    if (spec.fieldMask & CustomizeRotation) std::copy_n(d.rotation, 9, spec.rotation);
+    if (spec.fieldMask & CustomizeAccessRegion) {
+        spec.radius = d.radius;
+        std::copy_n(d.regionCenter, 3, spec.regionCenter);
+    }
+    if (spec.fieldMask & CustomizeEnabled) spec.enabled = d.flags & kEnabled;
+    ConfiguredInstanceRecord committed{};
+    committed.instance.structSize = sizeof(InstanceRecord);
+    return editor().ApplyCustomization(data.customizer, &spec, view.saveGeneration, view.viewRevision, &committed) == Status::Ok;
+}
+void record(const StockGrabFrame& frame, const Intent& intent, Result outcome) {
+    auto& data = state();
+    data.latest = {++data.sequence, data.generation, frame.epoch, frame.frame, intent.instance, intent.side,
+                   intent.object.baseFormId, intent.object.referenceFormId, intent.action, outcome};
+}
+bool equippedCategory(Id bit) { return bit == Weapon || bit == Shield || bit == Torch; }
+void execute(Entry& entry, Intent intent, const RuntimeView& view, const Target& target, const StockGrabFrame& frame) {
+    auto& data = state();
+    const auto& s = entry.slot;
+    const auto& adapter = data.adapter;
+    const auto& hand = frame.hands[intent.side-1];
+    const auto& d = target.row->configured.instance.effective;
+    auto finish = [&](Result status, const char* text) {
+        record(frame, intent, status);
+        backend::pulse(hand.device, status == Result::Confirmed ? 1500 : 500);
+        if (text) backend::notice(s.label, text, intent.object.baseFormId);
+    };
+    auto reject = [&] { finish(Result::Rejected, "действие недоступно"); };
+    auto acceptable = [&](Id base) {
+        return base && (backend::category(base) & d.contentMask) && (!s.Accept || s.Accept(s.context, base));
+    };
+    auto assign = [&](Id base) {
+        if (s.DidStore) s.DidStore(s.context, base);
+        else entry.assigned = base;
+        finish(Result::Confirmed, "сохранено");
+    };
+    if (!available(target, frame)) return;
+    if (intent.action == Action::Moving) return finish(Result::Ready, "переместите руку и отпустите хват");
+    if (intent.action == Action::Move || intent.action == Action::Clear) {
+        const bool clear = intent.action == Action::Clear;
+        if (!edit(view, *target.row, hand.position, clear)) return reject();
+        if (clear) {
+            if (s.Clear) s.Clear(s.context);
+            else entry.assigned = 0;
+        }
+        data.gestures = {};
+        return finish(Result::Confirmed, clear ? "назначение и положение сброшены" : "положение сохранено");
+    }
+    if (intent.action == Action::StoreWorld) {
+        if (!acceptable(intent.object.baseFormId)) return reject();
+        if (!backend::take(intent.object, hand.position)) return finish(Result::Unconfirmed, "подбор не подтверждён");
+        return assign(intent.object.baseFormId);
+    }
+    const auto current = backend::equipped(intent.side);
+    if (intent.action == Action::Stow) {
+        if (!current) return finish(Result::Ready, entry.assigned ? "назначено" : "слот");
+        const auto base = adapter.Original ? adapter.Original(adapter.context, current) : current;
+        intent.object.baseFormId = base;
+        if (!acceptable(base) || !equippedCategory(backend::category(base)) || !backend::owned(base)) return reject();
+        if (!backend::stow(intent.side, current)) return finish(Result::Unconfirmed, "оружие осталось в руке");
+        return assign(base);
+    }
+    if (intent.action != Action::Draw) return;
+    Id base = entry.assigned;
+    if (s.Choose) {
+        const auto offers = backend::choices(d.contentMask);
+        base = offers.empty() ? 0 : s.Choose(s.context, offers.data(), static_cast<Id>(offers.size()));
+        if (base && std::none_of(offers.begin(), offers.end(), [base](auto& v) { return v.base == base; }))
+            return reject();
+    }
+    intent.object.baseFormId = base;
+    if (!base || !backend::owned(base)) return finish(Result::Rejected, "нет предмета в инвентаре");
+    if (!acceptable(base)) return reject();
+    const auto category = backend::category(base);
+    if (equippedCategory(category)) {
+        const auto id = adapter.Prepare ? adapter.Prepare(adapter.context, base, backend::offhand(intent.side)) : base;
+        if (!id) return reject();
+        return backend::equip(intent.side, id) ? finish(Result::Confirmed, "экипировано") :
+                                               finish(Result::Unconfirmed, "экипировка не подтверждена");
+    }
+    if (!hand.canGrab || hand.holding || data.pending.instance) return reject();
+    intent.object = backend::drop(base, hand.position);
+    if (!intent.object.referenceHandle) {
+        intent.object.baseFormId = base;
+        return finish(Result::Unconfirmed, "выдача не подтверждена");
+    }
+    data.pending = {intent.instance, frame.epoch, frame.frame, target.row->anchorGeneration, target.row->bodyGeneration,
+                    view.viewRevision, intent.side, hand.device, s.requiredArmor, intent.object};
+    record(frame, intent, Result::Waiting);
+}
+// Never remove a second item. Only an explicit not-submitted receipt permits
+// another request for the SAME reference.
+void advance(std::span<const Target> targets, const RuntimeView& view, const StockGrabFrame& frame) {
+    auto& p = state().pending;
+    const auto* target = findTarget(targets, p.instance);
+    const auto& hand = frame.hands[p.side-1];
+    auto end = [&](Result result) {
+        record(frame, {Action::Grab, p.side, p.instance, p.object}, result);
+        if (target) backend::notice(target->slot->label, result == Result::Confirmed ?
+            "в руке" : "захват не подтверждён, проверьте предмет рядом", p.object.baseFormId);
+        p = {};
+    };
+    if (!target || !available(*target, frame) || p.epoch != frame.epoch || frame.frame <= p.frame ||
+        !frame.eventsComplete || hand.device != p.device || !hand.poseValid || p.revision != view.viewRevision ||
+        p.anchor != target->row->anchorGeneration || p.body != target->row->bodyGeneration)
+        return end(Result::Unconfirmed);
+    if (hand.holding) {
+        return end(hand.held == p.object && matches(frame, p.side, StockGrabEventKind::Grabbed, p.object) ?
+            Result::Confirmed : Result::Unconfirmed);
+    }
+    if (!hand.gripDown || hand.triggerDown || frame.frame-p.frame > 15 ||
+        frame.hands[2-p.side].held == p.object) return end(Result::ReleasedToWorld);
+    if (p.request.frame) {
+        StockGrabDispatch receipt{};
+        if (grab().base.CopyDispatch(&p.request, &receipt) != Status::Ok) return end(Result::Unconfirmed);
+        p.submitted = receipt == StockGrabDispatch::Submitted;
+        p.request = {};
+    }
+    if (!p.submitted && hand.canGrab && backend::ready(p.object, hand.position)) {
+        StockGrabRequest request{sizeof(StockGrabRequest), p.side, p.object, 0, frame.epoch, frame.frame};
+        if (grab().RequestConfiguredGrab(&request, p.armor) == Status::Ok) p.request = request;
+    }
+}
+void updatePreviews(std::span<const Target> targets, bool changed) {
+    auto& data = state();
+    const auto now = Clock::now();
+    if (!changed && now < data.refresh) return;
+    data.refresh = now + std::chrono::milliseconds(250);
+    std::array<backend::Preview,kMaxPlayerSlots> items{};
+    std::size_t n{};
+    for (auto& entry : data.entries) {
+        if (!entry.assigned || entry.slot.Choose) continue;
+        if (std::none_of(items.begin(), items.begin()+n, [&](auto& p) { return p.form == entry.assigned; }))
+            items[n++].form = entry.assigned;
+    }
+    if (n) {
+        backend::stock(std::span(items.data(), n));
+        for (auto hand : {Left, Right}) {
+            auto equipped = backend::equipped(hand);
+            if (equipped && data.adapter.Original) equipped = data.adapter.Original(data.adapter.context, equipped);
+            for (auto& item : items) if (item.form == equipped && item.count) --item.count;
+        }
+    }
+    for (const auto& entry : data.entries) {
+        if (entry.slot.Choose) continue;
+        auto* t = findTarget(targets, entry.instance);
+        if (!t) continue;
+        const auto& row = *t->row;
+        ContentObservation obs{sizeof(ContentObservation),0,row.epoch,data.generation,entry.instance,row.contentVersion};
+        SlotVisualSpec visual{sizeof(SlotVisualSpec)};
+        for (std::size_t i=0; i<n; ++i) if (items[i].form == entry.assigned && items[i].count) {
+            --items[i].count;
+            obs.quantity = 1;
+            obs.contentIdentity = entry.assigned;
+            std::memcpy(visual.previewModel, items[i].model, sizeof(visual.previewModel));
+            if (detail::ValidateRuntimeVisual(visual) != Status::Ok)
+                std::memset(visual.previewModel,0,sizeof(visual.previewModel));
+            break;
+        }
+        if (obs.contentIdentity != row.contentIdentity || obs.quantity != row.quantity ||
+            std::strcmp(visual.previewModel, row.visual.previewModel) || row.visual.contentVersion != row.contentVersion)
+            detail::PublishPlayerPreview(entry.writer, obs, visual);
+    }
+}
+void run() {
+    auto& data = state();
+    if (!data.started) return;
+    const auto generation = detail::CurrentSaveGeneration();
+    if (!generation) return data.invalidate();
+    if (data.generation != generation) {
+        data.invalidate();
+        data.closed = true;
+        data.generation = generation;
+        backend::log("Binding " + std::to_string(data.entries.size()) + " player slots in save " + std::to_string(generation));
+        for (auto& entry : data.entries) {
+            entry.instance = 0;
+            if (!bind(entry, generation)) backend::log(std::string("Unable to bind ") + entry.slot.definition.key);
+        }
+        return;
+    }
+    StockGrabFrame frame{sizeof(StockGrabFrame), kStockGrabApiVersion};
+    RuntimeView view{sizeof(RuntimeView), kRuntimeApiVersion};
+    const auto reason = grab().CopyConfiguredFrame(&frame) != Status::Ok ? 1 : !backend::active() ? 2 :
+        detail::GetRuntimeApi().CopyRuntime(data.reader, data.records.data(), kMaxInstances, &view) != Status::Ok ? 3 :
+        frame.epoch != view.epoch || frame.frame != view.frame || view.saveGeneration != generation ? 4 : 0;
+    static int previous = -1, remaining = 24;
+    if (reason != previous && remaining) {
+        --remaining;
+        previous = reason;
+        const char* messages[] = {"Playable frame", "Waiting for HIGGS", "Gameplay blocked", "Runtime unavailable", "Frame mismatch"};
+        backend::log(messages[reason]);
+    }
+    if (reason) return data.invalidate();
+    if (data.leftHanded != backend::offhand(Right)) {
+        data.cancel();
+        data.leftHanded = backend::offhand(Right);
+    }
+    if (data.adapter.Update) data.adapter.Update(data.adapter.context, generation);
+    std::array<Target, kMaxPlayerSlots> storage;
+    std::size_t count{};
+    for (auto& entry : data.entries) {
+        if (!entry.instance) continue;
+        for (Id j = 0; j < view.count; ++j) {
+            auto& row = data.records[j];
+            if (row.configured.instance.instanceHandle != entry.instance) continue;
+            storage[count++] = {&entry.slot, &row};
+            break;
+        }
+    }
+    std::span<const Target> targets(storage.data(), count);
+    bool reserved[2] = {backend::nativeAction(Left), backend::nativeAction(Right)};
+    if (data.pending.instance) {
+        reserved[data.pending.side-1] = true;
+        advance(targets, view, frame);
+    }
+    const auto now = std::chrono::duration<double>(Clock::now().time_since_epoch()).count();
+    const auto gripTime = NativeGrip::now();
+    Intent selected{};
+    for (Id side : {Left, Right}) {
+        auto& gesture = data.gestures[side-1];
+        auto prior = gesture.near();
+        const auto intent = gesture.sample(frame, side, targets, now, view.viewRevision, reserved[side-1]);
+        const auto& h = frame.hands[side-1];
+        const auto& old = frame.before[side-1];
+        const bool idle = gesture.near() && h.poseValid && !h.holding && !old.holding && !old.gripDown;
+        nativeGrip[side-1].update(gripTime, h.poseValid ? h.device : 0, idle, h.gripDown,
+                                  h.gripDown && !old.gripDown, gesture.armed());
+        if (gesture.near() && gesture.near() != prior) {
+            auto* near = findTarget(targets, gesture.near());
+            if (near && !near->slot->flags) backend::pulse(frame.hands[side-1].device, 700);
+        }
+        if (intent.instance && (!selected.instance || (intent.action == Action::StoreWorld && selected.action != Action::StoreWorld)))
+            selected = intent;
+    }
+    if (const auto* chosen = findTarget(targets, selected.instance)) {
+        for (auto& entry : data.entries) if (entry.instance == selected.instance) {
+            execute(entry, selected, view, *chosen, frame);
+            break;
+        }
+    }
+    updatePreviews(targets, selected.instance != 0);
+    std::lock_guard guard(data.publication);
+    auto& out = data.published;
+    out.header = {sizeof(PlayerView), kPlayerApiVersion, static_cast<Id>(data.entries.size()), 0,
+                  generation, frame.epoch, frame.frame, data.latest};
+    unsigned i{};
+    for (const auto& entry : data.entries) {
+        auto& dest = out.rows[i++];
+        dest = {};
+        std::memcpy(dest.provider, entry.slot.definition.provider, sizeof(dest.provider));
+        std::memcpy(dest.key, entry.slot.definition.key, sizeof(dest.key));
+        dest.instance = entry.instance;
+        dest.assignment = entry.assigned;
+        if (const auto* target = findTarget(targets, entry.instance)) {
+            dest.available = 1;
+            dest.insideHands = target->row->insideHands;
+            dest.radius = target->row->radius;
+            dest.presentation = static_cast<PresentationState>(target->row->presentationState);
+            std::copy_n(target->row->regionCenter, 3, dest.center);
+        }
+    }
+}
+} // namespace
+void start() noexcept {
+    try {
+        auto& data = state();
+        if (data.started) return;
+        if (!backend::connect()) { backend::log("VRIK 001 build >= 80700 unavailable"); return; }
+        if (registry().RegisterObserver(&data.reader) != Status::Ok ||
+            BodySlots_QueryConfigurationInterface(1, sizeof(ConfigurationApi))->RegisterCustomizer("vrif.player.editor", &data.customizer) != Status::Ok) {
+            backend::log("Player service registration failed");
+            return;
+        }
+        data.started = true;
+        std::ifstream stream("Data/SKSE/Plugins/BodySlots/player-slots.json", std::ios::binary);
+        if (!stream) { backend::log("No player-slots.json, only external slots enabled"); return; }
+        std::string bytes(kConfigBytes+1, '\0');
+        stream.read(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+        bytes.resize(static_cast<std::size_t>(stream.gcount()));
+        for (const auto& slot : ParseSettings(bytes).slots) {
+            if (add(slot, false) != Status::Ok) backend::log(std::string("Could not register ") + slot.definition.key);
+        }
+        backend::log("Player service ready");
+    } catch (const std::exception& e) { backend::log(e.what()); }
+    catch (...) { backend::log("Player configuration failed"); }
+}
+void reset() noexcept {
+    auto& data = state();
+    data.invalidate();
+    data.generation = 0;
+    data.latest = {};
+    for (auto& e : data.entries) { e.assigned = 0; e.instance = 0; }
+}
+std::vector<SavedBinding> save() {
+    std::vector<SavedBinding> out;
+    for (const auto& e : state().entries) if (e.assigned && !e.slot.Choose) {
+        SavedBinding row{};
+        std::memcpy(row.key, e.slot.definition.key, sizeof(row.key));
+        row.base = e.assigned;
+        out.push_back(row);
+    }
+    return out;
+}
+void restore(const std::vector<SavedBinding>& bindings) noexcept {
+    for (const auto& row : bindings) for (auto& e : state().entries)
+        if (!e.slot.Choose && std::memcmp(row.key, e.slot.definition.key, sizeof(row.key)) == 0) e.assigned = row.base;
+}
+void tick() noexcept {
+    try { run(); } catch (...) { state().invalidate(); }
+}
+} // namespace body_slots::player
+extern "C" __declspec(dllexport) const body_slots::PlayerApi* BS_CALL
+BodySlots_QueryPlayerInterface(std::uint32_t version, std::uint32_t size) noexcept {
+    return version == body_slots::kPlayerApiVersion && size == sizeof(body_slots::PlayerApi) ?
+        &body_slots::player::api : nullptr;
+}

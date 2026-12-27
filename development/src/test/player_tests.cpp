@@ -1,0 +1,445 @@
+#include "player/backend.h"
+#include "player/service.h"
+#include "player/gestures.h"
+#include "player/native_grip.h"
+#include "player/withdraw.h"
+#include "player/config.h"
+#include "instances.h"
+#include "runtime.h"
+#include "higgs_stock_grab.h"
+#include "policy.h"
+#include <cstdio>
+#include <fstream>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+using namespace body_slots;
+using namespace body_slots::player;
+using namespace body_slots::detail;
+extern "C" const PlayerApi* BS_CALL BodySlots_QueryPlayerInterface(std::uint32_t, std::uint32_t) noexcept;
+extern "C" const Api* BS_CALL BodySlots_QueryInterface(std::uint32_t, std::uint32_t) noexcept;
+static int checks{};
+#define CHECK(x) do { ++checks; if (!(x)) throw std::runtime_error("line " + std::to_string(__LINE__) + " " #x); } while(false)
+
+namespace fixture {
+StockGrabFrame frame{sizeof(StockGrabFrame), 1, 0, 1, 1};
+StockGrabIdentity potion{13, 51, 22};
+StockGrabIdentity dispensed{41, 61, 22};
+unsigned equipped[2]{}, selected{}, calls{}, requests{}, removals{}, stores{};
+bool native{}, worn{true}, consent{true}, active{true};
+StockGrabDispatch receipt{StockGrabDispatch::Submitted};
+std::array<PlayerSlotState, kMaxPlayerSlots> output{};
+PlayerView view{sizeof(PlayerView), 1};
+const PlayerApi* api{};
+std::uint64_t reader{};
+std::vector<RuntimeRecord> runtime(kMaxInstances);
+std::vector<AnchorSample> anchors;
+Status BS_CALL copy(StockGrabFrame* out) { *out = frame; return Status::Ok; }
+Status BS_CALL request(const StockGrabRequest* r, unsigned armor) {
+    if (r->object != dispensed || !r->physicalHand || (armor && !worn)) return Status::InvalidArgument;
+    requests++;
+    return Status::Ok;
+}
+Status BS_CALL dispatch(const StockGrabRequest*, StockGrabDispatch* out) { *out = receipt; return Status::Ok; }
+Status BS_CALL validate(std::uint64_t, std::uint64_t, unsigned form) { return form && worn ? Status::Ok : Status::Conflict; }
+void rest() {
+    frame.eventCount = 0;
+    for (unsigned i = 0; i < 2; ++i) {
+        frame.before[i] = frame.hands[i];
+        frame.hands[i] = {};
+        auto& h = frame.hands[i];
+        h.device = i+5; h.canGrab = h.poseValid = 1;
+        h.position[0] = i == 0 ? -13.f : 60.f;
+        h.position[1] = 14.f;
+    }
+}
+void push(bool inspect=true) {
+    RuntimeFrame f{};
+    f.epoch = frame.epoch; f.frame = ++frame.frame; f.bodyGeneration = 1; f.timeSeconds = f.frame * 0.01;
+    RuntimeView snapshot{sizeof(snapshot),1};
+    CHECK(GetRuntimeApi().CopyRuntime(reader, runtime.data(), kMaxInstances, &snapshot) == Status::Ok);
+    anchors.resize(snapshot.count);
+    for (unsigned i=0; i<snapshot.count; ++i) {
+        auto& a = anchors[i];
+        a = {};
+        a.instanceHandle = runtime[i].configured.instance.instanceHandle;
+        a.valid = !runtime[i].binding.requiredEquipmentFormId || worn;
+        a.anchorGeneration = 1;
+        a.world.rotation[0] = a.world.rotation[4] = a.world.rotation[8] = a.world.scale = 1;
+        if (!std::strcmp(runtime[i].configured.instance.effective.anchor, "NPC Spine2 [Spn2]")) a.world.position[2] = 40;
+    }
+    f.anchors = anchors.data(); f.anchorCount = snapshot.count;
+    for (unsigned i=0; i<2; ++i) {
+        auto& h = frame.hands[i];
+        f.hands[i] = {i+1,h.poseValid,f.frame,{h.position[0],h.position[1],h.position[2]}};
+    }
+    CHECK(UpdateRuntime(f) == Status::Ok);
+    tick();
+    if (inspect) CHECK(api->CopyState(output.data(), kMaxPlayerSlots, &view) == Status::Ok);
+}
+void idle() { rest(); push(); }
+void press() { rest(); frame.hands[0].gripDown = 1; push(); }
+void exit() { rest(); frame.hands[0].gripDown = 1; frame.hands[0].position[0] = -30; push(); }
+void world(bool release, bool event=true, bool wrong=false) {
+    rest();
+    auto& h = frame.hands[0];
+    if (!release) {
+        h.gripDown=1; h.holding=1; h.held=potion;
+    } else if (event) {
+        frame.events[0] = {StockGrabEventKind::Dropped, Left, potion};
+        if (wrong) frame.events[0].object.referenceHandle++;
+        frame.eventCount = 1;
+    }
+    push();
+}
+PlayerSlotState row(const char* key) {
+    for (unsigned j=0; j<view.count; ++j) if (!std::strcmp(output[j].key,key)) return output[j];
+    throw std::runtime_error("slot not found");
+}
+} // namespace fixture
+namespace body_slots::game {
+const StockGrabApi* QueryStockGrabApi(std::uint32_t version, std::uint32_t size) noexcept {
+    static const StockGrabApi3 fake{{{sizeof(fake),3,fixture::copy,nullptr},fixture::dispatch},fixture::copy,fixture::request,fixture::validate};
+    return version == 3 && size == sizeof(fake) ? &fake.base.base : nullptr;
+}
+}
+namespace body_slots::player::backend {
+bool connect() { return true; }
+bool active() { return fixture::active; }
+bool nativeAction(Id side) { return side == Left && fixture::native; }
+void pulse(Id,unsigned) {}
+void notice(const char*,std::string_view,Id) {}
+void log(std::string_view m) { std::fprintf(stderr,"%.*s\n",int(m.size()),m.data()); }
+Id category(Id id) { return id == 22 ? Potion : id == 10 ? Weapon : 0u; }
+Id equipped(Id side) { return fixture::equipped[side-1]; }
+bool offhand(Id side) { return side == Left; }
+bool owned(Id id) { return id != 0; }
+std::vector<PlayerStock> choices(Id mask) {
+    CHECK(mask==Potion);
+    return {{22,Potion,1}};
+}
+void stock(std::span<Preview> items) {
+    for (auto& item : items) {
+        item.count = 1;
+        std::strcpy(item.model, "Weapons/test.nif");
+    }
+}
+bool take(const StockGrabIdentity& obj,const float*) { fixture::calls++; return fixture::consent && obj == fixture::potion; }
+bool stow(Id side,Id id) { if (equipped(side)!=id) return false; fixture::equipped[side-1]=0; return true; }
+bool equip(Id side,Id id) { fixture::equipped[side-1]=id; return true; }
+StockGrabIdentity drop(Id,const float*) { fixture::removals++; return fixture::dispensed; }
+bool ready(const StockGrabIdentity&,const float*) { return true; }
+}
+void configTests() {
+    const auto slot = R"({"id":"a","position":[1,2,3],"rotation":[0,0,90],"anchor":"Pelvis","radius":3})";
+    auto parse = [](std::string spec) {return ParseSettings("{\"version\":1,\"slots\":[" + spec + "]}");};
+    auto a=parse(slot);
+    CHECK(a.slots.size()==1);
+    CHECK(std::abs(a.slots[0].definition.rotation[1]+1.f)<0.0001f);
+    CHECK(a.slots[0].definition.contentMask==AllContent && a.slots[0].definition.handMask==Both);
+    CHECK(parse("").slots.empty());
+    for (auto invalid : std::vector<std::string>{
+        std::string(slot)+","+slot,
+        R"({"id":"a","id":"b","position":[1,2,3],"anchor":"P","radius":3})",
+        R"({"id":"a","position":[1,2,3],"anchor":"P","radius":0})",
+        R"({"id":"a","position":[1,2,301],"anchor":"P","radius":3})",
+        R"({"id":"a","position":[1,2,3],"anchor":"P","radius":3,"hand":"either"})",
+        R"({"id":"a","position":[1,2,3],"anchor":"P","radius":3,"accepts":["potion","potion"]})",
+        R"({"id":"a","position":[1,2,3],"anchor":"P","radius":3,"accepts":[]})",
+        R"({"id":"a:b","position":[1,2,3],"anchor":"P","radius":3})",
+        R"({"id":"a","position":[1,2,3],"anchor":"P","radius":3,"label":"\u0000"})"}) {
+        bool rejected{};
+        try { (void)parse(invalid); } catch (...) {rejected=true;}
+        CHECK(rejected);
+    }
+}
+void gestureTests() {
+    using A = PlayerAction;
+    auto s=ParseSettings(R"({"version":1,"slots":[{"id":"a","position":[0,0,0],"anchor":"P","radius":3}]})").slots.at(0);
+    RuntimeRecord r{};
+    r.configured.instance.effective=s.definition;
+    r.bodyGeneration=r.anchorGeneration=r.configured.instance.instanceHandle=1;
+    r.insideHands=Left;
+    std::array<Target,1> targets{{{&s,&r}}};
+    StockGrabFrame f{sizeof(f),1,0,1,1};
+    auto& h=f.hands[0];
+    h.poseValid=h.device=1;
+    Gesture g;
+    auto sample=[&](double t,bool held, bool busy=false) {
+        ++f.frame;
+        f.before[0]=h; h.gripDown=held;
+        return g.sample(f,Left,targets,t,5,busy).action;
+    };
+    CHECK(sample(0,false)==A::None);
+    CHECK(sample(.01,true)==A::None);
+    for(int i=1;i<15;++i) CHECK(sample(.01+i*.1,true)==A::None);
+    CHECK(sample(1.54,true)==A::Moving);
+    r.insideHands=0;
+    CHECK(sample(1.6,false)==A::Move);
+    r.insideHands=Left;
+    sample(1.7,true);
+    for(int i=1;i<=31;++i) sample(1.7+i*.1,true);
+    CHECK(sample(4.9,false)==A::Clear);
+    sample(5,true);
+    ++r.anchorGeneration;
+    r.insideHands=0;
+    CHECK(sample(5.1,true)==A::None);
+    r.insideHands=Left;
+    sample(5.2,false); sample(5.3,true);
+    CHECK(sample(5.4,false,true)==A::None);
+    sample(5.5,false); sample(5.6,true);
+    r.insideHands=0;
+    CHECK(sample(6.5,true)==A::None);
+    r.insideHands=Left;
+    sample(6.6,false); sample(6.7,true);
+    ++h.device;
+    r.insideHands=0;
+    CHECK(sample(6.8,true)==A::None);
+    r.world.scale=2;
+    r.world.rotation[1]=-1; r.world.rotation[3]=r.world.rotation[8]=1;
+    float p[3]={0,14,0}, result[3]{};
+    CHECK(relocate(r,p,result) && result[0]==7 && result[1]==0);
+    r.world.scale=0;
+    CHECK(!relocate(r,p,result));
+}
+void controllerTests() {
+    NativeGrip gate;
+    CHECK(!gate.consumes(1,0));
+    gate.update(1000,2,true,false,false,false);
+    CHECK(gate.consumes(1,1000) && !gate.consumes(0,1001) && !gate.consumes(2,1001));
+    CHECK(!gate.consumes(1,1100));
+    gate.update(1200,2,true,true,true,true);
+    CHECK(gate.consumes(1,1200));
+    gate.update(1260,2,false,true,false,false);
+    CHECK(gate.consumes(1,1270));
+    gate.update(1290,2,false,false,false,false);
+    CHECK(gate.consumes(1,1320) && !gate.consumes(1,1360));
+    gate.update(1330,2,false,true,true,false);
+    CHECK(!gate.consumes(1,1330));
+    gate.update(1340,2,true,true,false,false);
+    CHECK(!gate.consumes(1,1340));
+    gate.update(1400,2,true,false,false,false);
+    gate.update(1410,3,false,true,false,false);
+    CHECK(!gate.consumes(1,1410) && !gate.consumes(2,1410));
+    gate.update(1440,3,true,true,true,true);
+    gate.reset();
+    CHECK(!gate.consumes(2,1440));
+    for (unsigned id : {0u,65u,0xFFFFFFFFu}) {
+        gate.update(1500,id,true,true,true,true);
+        CHECK(!gate.consumes(id-1,1500));
+    }
+}
+void serviceTests() {
+    using namespace fixture;
+    api=BodySlots_QueryPlayerInterface(1,sizeof(PlayerApi));
+    CHECK(api && !BodySlots_QueryPlayerInterface(2,sizeof(PlayerApi)) && !BodySlots_QueryPlayerInterface(1,sizeof(PlayerApi)-1));
+    CHECK(api->RegisterEquipment(nullptr)==Status::InvalidArgument);
+    CHECK(api->CopyState(nullptr,0,&view)==Status::Unavailable);
+    CHECK(BodySlots_QueryInterface(1,sizeof(Api))->RegisterObserver(&reader)==Status::Ok);
+    PlayerSlot pouch=ParseSettings(R"({"version":1,"slots":[{"id":"bag","position":[-13,14,0],"anchor":"NPC Pelvis [Pelv]","radius":8,"accepts":["potion"]}]})").slots.at(0);
+    pouch.requiredArmor=7;
+    pouch.priority=10;
+    pouch.Accept=[](void*,unsigned form){return form==22;};
+    pouch.Choose=[](void*, const PlayerStock* r, unsigned n){
+        CHECK(n==1 && r[0].base==22 && r[0].count==1 && r[0].category==Potion);
+        return selected;
+    };
+    pouch.Clear=[](void*){selected=0;};
+    pouch.DidStore=[](void*,unsigned form){++stores;selected=form;};
+    CHECK(api->RegisterSlot(&pouch)==Status::InvalidArgument);
+    std::memset(pouch.definition.provider,0,64);
+    std::strcpy(pouch.definition.provider,"test");
+    std::strcpy(pouch.holder,"Plants\\CoinBagLarge.nif");
+    CHECK(api->RegisterSlot(&pouch)==Status::Ok);
+    CHECK(api->RegisterSlot(&pouch)==Status::Conflict);
+    start();
+    tick();
+    CHECK(api->RegisterSlot(&pouch)==Status::Unavailable);
+    idle(); idle();
+    CHECK(view.count==5);
+    CHECK(api->CopyState(nullptr,0,&view)==Status::BufferTooSmall && view.count==5);
+    CHECK(row("bag").available && row("waist.left").insideHands==Left);
+    CHECK(row("waist.left").presentation == PresentationState::None);
+    const auto bag = std::find_if(runtime.begin(),runtime.end(),[](const auto& r) {
+        return r.configured.instance.instanceHandle == row("bag").instance;
+    });
+    CHECK(bag != runtime.end() && bag->visual.holderModel[0]);
+    const auto visual = bag->visualRevision, content = bag->contentVersion;
+    for (auto status : {PresentationState::Failed, PresentationState::Ready}) {
+        CHECK(ReportPresentation(row("bag").instance, visual, content, status) == Status::Ok);
+        idle();
+        CHECK(row("bag").presentation == status);
+    }
+    world(false); world(true,false);
+    CHECK(calls==0);
+    world(false); world(true,true,true);
+    CHECK(calls==0);
+    consent=false;
+    world(false); world(true);
+    CHECK(calls==1 && !selected && !stores && view.latest.outcome==PlayerOutcome::Unconfirmed);
+    consent=true;
+    world(false); world(true);
+    CHECK(calls==2 && selected==22 && stores==1 && !row("waist.left").assignment);
+    selected=99;
+    press(); fixture::exit();
+    CHECK(view.latest.outcome==PlayerOutcome::Rejected && removals==0);
+    selected=22;
+    idle(); idle();
+    press(); fixture::exit();
+    CHECK(view.latest.outcome==PlayerOutcome::Waiting && removals==1);
+    fixture::exit();
+    CHECK(requests==1);
+    fixture::exit(); fixture::exit();
+    CHECK(requests==1 && removals==1);
+    rest(); frame.hands[0].holding=frame.hands[0].gripDown=1;
+    frame.hands[0].held=dispensed;
+    frame.events[0]={StockGrabEventKind::Grabbed,Left,dispensed}; frame.eventCount=1;
+    push();
+    CHECK(view.latest.action==PlayerAction::Grab && view.latest.outcome==PlayerOutcome::Confirmed);
+    idle(); idle(); press(); fixture::exit(); fixture::exit();
+    receipt=StockGrabDispatch::NotSubmitted;
+    fixture::exit();
+    CHECK(removals==2 && requests==3);
+    receipt=StockGrabDispatch::Submitted;
+    idle();
+    CHECK(view.latest.outcome==PlayerOutcome::ReleasedToWorld);
+    worn=false;
+    idle(); idle();
+    CHECK(!row("bag").available);
+    CHECK(row("bag").presentation == PresentationState::None);
+    equipped[0]=10;
+    press(); idle();
+    CHECK(equipped[0]==0 && row("waist.left").assignment==10);
+    press();
+    CHECK(std::any_of(runtime.begin(),runtime.end(),[](auto& r){ return r.contentIdentity==10 && MayDisplayPreview(r); }));
+    CHECK(row("waist.left").presentation == PresentationState::Pending);
+    fixture::exit();
+    CHECK(equipped[0]==10);
+    idle();
+    CHECK(std::none_of(runtime.begin(),runtime.end(),[](auto& r){ return r.contentIdentity==10 && MayDisplayPreview(r); }));
+    CHECK(row("waist.left").presentation == PresentationState::None);
+    native=true;
+    press(); idle();
+    CHECK(equipped[0]==10);
+    native=false;
+    idle(); press();
+    active=false;
+    rest(); push(false);
+    CHECK(api->CopyState(nullptr,0,&view)==Status::Unavailable);
+    active=true;
+    idle();
+    CHECK(equipped[0]==10);
+    const auto saved=save();
+    CHECK(saved.size()==1 && saved[0].base==10);
+    reset(); CHECK(ResetSaveScope()==Status::Ok);
+    CHECK(save().empty());
+    restore(saved);
+    tick(); idle(); idle();
+    CHECK(row("waist.left").assignment==10 && row("waist.left").available);
+}
+void withdrawalTests() {
+    int locked{}, bottle{}, spare{};
+    Withdrawal<int> none(0);
+    CHECK(!none.available() && !none.target());
+    Withdrawal<int> one(1);
+    one.include(&bottle,1,true);
+    CHECK(one.available()==1 && one.target()==&bottle);
+    Withdrawal<int> mixed(5);
+    mixed.include(&locked,2,false);
+    mixed.include(&bottle,1,true);
+    CHECK(mixed.available()==3 && !mixed.target());
+    mixed.include(&spare,2,true);
+    CHECK(mixed.available()==1 && mixed.target()==&bottle);
+    mixed.include(&locked,1,true);
+    CHECK(!mixed.available() && !mixed.target());
+    Withdrawal<int> protectedOnly(1);
+    protectedOnly.include(&locked,1,false);
+    CHECK(!protectedOnly.available() && !protectedOnly.target());
+    Withdrawal<int> invalid(3);
+    invalid.include(&bottle,-1,true);
+    CHECK(!invalid.available());
+    Withdrawal<int> decorated(2);
+    decorated.include(&bottle,1,true);
+    decorated.include(&spare,1,true);
+    CHECK(decorated.available()==2 && decorated.target()==&bottle);
+}
+void addonTests() {
+    RuntimeRecord bag{};
+    auto& def=bag.configured.instance.effective;
+    def=ParseSettings(R"({"version":1,"slots":[{"id":"bag","position":[0,0,0],"anchor":"NPC Pelvis [Pelv]","radius":9,"accepts":["potion"]}]})").slots.at(0).definition;
+    // The interaction point can be offset from a holder's model origin.
+    def.position[0]=18;
+    def.position[2]=-20;
+    def.regionCenter[2]=16;
+    RuntimeTransform anchor{};
+    anchor.scale=anchor.rotation[0]=anchor.rotation[4]=anchor.rotation[8]=1;
+    CHECK(ComposeSlotTransform(def,anchor,bag.world,bag.regionCenter,bag.radius));
+    CHECK(bag.world.position[2]==-20 && bag.regionCenter[2]==-4 && bag.regionCenter[0]==18);
+    const float palm[]{24,12,3};
+    float moved[3]{};
+    CHECK(relocate(bag,palm,moved) && moved[2]==-13);
+    std::copy_n(moved,3,def.position);
+    CHECK(ComposeSlotTransform(def,anchor,bag.world,bag.regionCenter,bag.radius));
+    CHECK(distance2(palm,bag.regionCenter)==0);
+    using namespace either_hand;
+    for (bool primaryLeft : {false,true}) {
+        const auto grip=body_slots::PlayerRotationXYZ(0.f,shieldGripAngle(primaryLeft),0.f);
+        CHECK(std::abs(grip[2]-.5f)<.00001f);
+        CHECK(std::abs(grip[5])<.00001f);
+        CHECK(std::abs(grip[8]-(primaryLeft ? -.8660254f : .8660254f))<.00001f);
+    }
+    CHECK(rebuildOnLoad(0,Plan::Reject,0x12EB6,Plan::Shield));
+    CHECK(rebuildOnLoad(0x1359D,Plan::Sword,0x12EB6,Plan::Shield));
+    CHECK(rebuildOnLoad(0x13980,Plan::Axe,0x13981,Plan::Axe));
+    CHECK(rebuildOnLoad(0x12EB6,Plan::Sword,0x12EB6,Plan::Shield));
+    CHECK(!rebuildOnLoad(0x12EB6,Plan::Shield,0x12EB6,Plan::Shield));
+    CHECK(!rebuildOnLoad(0x12EB6,Plan::Shield,0,Plan::Sword));
+    CHECK(!rebuildOnLoad(0x12EB6,Plan::Shield,0x1359D,Plan::Reject));
+    CHECK(!rebuildOnLoad(0x1359D,Plan::Sword,0x12EB6,Plan::Native));
+    CHECK(std::string_view(drawnSocket(Plan::Shield,false,"SHIELD"))=="WEAPON");
+    CHECK(!drawnSocket(Plan::Shield,true,"SHIELD"));
+    CHECK(!drawnSocket(Plan::Shield,false,"WEAPON"));
+    CHECK(!drawnSocket(Plan::Native,false,"WeaponBack"));
+    for (bool left : {false,true}) {
+        for (auto mode : {Plan::Sword,Plan::Axe}) {
+            CHECK(std::string_view(drawnSocket(mode,left,"WeaponBack"))==(left ? "SHIELD" : "WEAPON"));
+            CHECK(!drawnSocket(mode,left,"SHIELD"));
+            CHECK(!drawnSocket(mode,left,"WEAPON"));
+            CHECK(!drawnSocket(mode,left,"Custom"));
+        }
+        CHECK(plan(Kind::Greatsword,left,1,0,false)==Plan::Sword);
+        CHECK(plan(Kind::HeavyAxe,left,1,0,false)==Plan::Axe);
+        CHECK(plan(Kind::Greatsword,left,1,1,false)==Plan::Reject);
+        CHECK(plan(Kind::HeavyAxe,left,2,1,false)==Plan::Axe);
+        CHECK(plan(Kind::HeavyAxe,left,2,1,true)==Plan::Reject);
+        CHECK(plan(Kind::Shield,left,1,0,false)==(left ? Plan::Native : Plan::Shield));
+        CHECK(plan(Kind::Shield,left,1,1,false)==Plan::Reject);
+        CHECK(plan(Kind::Shield,left,2,1,false)==(left ? Plan::Native : Plan::Shield));
+        CHECK(plan(Kind::Shield,left,1,0,true)==(left ? Plan::Native : Plan::Reject));
+        CHECK(plan(Kind::Ranged,left,1,0,false)==(left ? Plan::Reject : Plan::Native));
+    }
+}
+int main(int argc, char** argv) {
+    try {
+        if (argc == 2) {
+            std::ifstream stream(argv[1], std::ios::binary);
+            CHECK(stream.good());
+            const std::string text((std::istreambuf_iterator<char>(stream)), {});
+            const auto settings=ParseSettings(text);
+            RuntimeTransform anchor{};
+            anchor.scale=anchor.rotation[0]=anchor.rotation[4]=anchor.rotation[8]=1;
+            for (const auto& spec : settings.slots) {
+                RuntimeTransform slot{};
+                float center[3]{}, radius{};
+                CHECK(ComposeSlotTransform(spec.definition,anchor,slot,center,radius));
+                std::printf("%s center %.5f %.5f %.5f radius %.5f\n",spec.definition.key,center[0],center[1],center[2],radius);
+            }
+            std::printf("PASS %zu player definitions\n",settings.slots.size());
+            return 0;
+        }
+        configTests(); gestureTests(); controllerTests(); serviceTests(); withdrawalTests(); addonTests();
+        std::printf("PASS %d checks covering player slots, real runtime, captured input and Either Hand policy\n",checks);
+        return 0;
+    } catch (const std::exception& error) { std::fprintf(stderr,"FAIL %s\n",error.what()); return 1; }
+}

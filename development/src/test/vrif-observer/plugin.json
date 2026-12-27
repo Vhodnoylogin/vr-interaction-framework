@@ -1,0 +1,30 @@
+{
+  "id": "vrif.player-slots",
+  "name": "VRIFSlotObserver",
+  "version": "1.0.0",
+  "provider": "vrif_player_slots",
+  "author": "Vhodnoylogin",
+  "editions": ["vr"],
+  "scope": "actor",
+  "requires": ["bodyslots.dll"],
+  "resultTypes": {
+    "slotCount": "integer",
+    "availableSlots": "integer",
+    "contact.left": "string",
+    "contact.right": "string",
+    "serviceStatus": "integer",
+    "pouchFlags": "integer",
+    "equipment.left": "integer",
+    "equipment.right": "integer",
+    "eventSequence": "integer",
+    "grabStatus": "integer",
+    "sourceEquipment.left": "integer",
+    "sourceEquipment.right": "integer",
+    "lastAction.action": "integer",
+    "lastAction.outcome": "integer",
+    "lastAction.base": "integer",
+    "lastAction.physicalHand": "integer",
+    "pouchWorn": "boolean",
+    "sameFrame": "boolean"
+  }
+}

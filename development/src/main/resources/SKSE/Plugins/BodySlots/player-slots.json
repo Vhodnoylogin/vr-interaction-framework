@@ -1,0 +1,49 @@
+{
+  "version": 1,
+  "slots": [
+    {
+      "id": "waist.left",
+      "label": "Левый пояс",
+      "anchor": "NPC Pelvis [Pelv]",
+      "position": [-13, 14, 0],
+      "rotation": [0, 0, 0],
+      "radius": 8,
+      "hand": "both",
+      "accepts": ["weapon", "shield", "torch", "potion", "food", "tool", "other"],
+      "enabled": true
+    },
+    {
+      "id": "waist.right",
+      "label": "Правый пояс",
+      "anchor": "NPC Pelvis [Pelv]",
+      "position": [13, 14, 0],
+      "rotation": [0, 0, 0],
+      "radius": 8,
+      "hand": "both",
+      "accepts": ["weapon", "shield", "torch", "potion", "food", "tool", "other"],
+      "enabled": true
+    },
+    {
+      "id": "chest.left",
+      "label": "Слева на груди",
+      "anchor": "NPC Spine2 [Spn2]",
+      "position": [-11, 15, 2],
+      "rotation": [0, 0, 0],
+      "radius": 7,
+      "hand": "both",
+      "accepts": ["weapon", "shield", "torch", "potion", "food", "tool", "other"],
+      "enabled": true
+    },
+    {
+      "id": "chest.right",
+      "label": "Справа на груди",
+      "anchor": "NPC Spine2 [Spn2]",
+      "position": [11, 15, 2],
+      "rotation": [0, 0, 0],
+      "radius": 7,
+      "hand": "both",
+      "accepts": ["weapon", "shield", "torch", "potion", "food", "tool", "other"],
+      "enabled": true
+    }
+  ]
+}

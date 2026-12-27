@@ -1,0 +1,10 @@
+# Reproduce the shipped JSON and editor ZIP in Windows checkouts.
+development/tools/morphbench/addon/* text eol=lf
+development/src/main/resources/** text eol=lf
+development/docs/*.ru.md text eol=lf
+development/docs/player-api.md text eol=lf
+LICENSE text eol=crlf
+development/include/body_slots_api.h text eol=crlf
+development/include/body_slots_client.h text eol=lf
+development/include/body_slots_player_api.h text eol=lf
+development/examples/player_slot.cpp text eol=lf

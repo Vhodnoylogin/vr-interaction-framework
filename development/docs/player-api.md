@@ -1,0 +1,72 @@
+# VRIF Player Slots SDK v1
+
+Target Skyrim VR 1.4.15 and SKSE VR 2.0.12. The SDK works with x64 C++20. The runtime uses C++23 and a VR-only CommonLib build so allocated scene nodes have their full VR size. The runtime is BodySlots.dll. Use the three headers in include/. No import library is required. Discover the service once at SKSE DataLoaded. A missing or incompatible service leaves the consumer inactive.
+
+```cpp
+#include "body_slots_client.h"
+#include <array>
+void observe() {
+    using namespace body_slots;
+    const auto* api = FindPlayerService();
+    if (!api) return;
+    std::array<PlayerSlotState, kMaxPlayerSlots> slots{};
+    PlayerView view{sizeof(PlayerView), kPlayerApiVersion};
+    if (api->CopyState(slots.data(), kMaxPlayerSlots, &view) != Status::Ok) return;
+    for (std::uint32_t i = 0; i < view.count; ++i) {
+        const auto& slot = slots[i];
+        if (!slot.available) continue;
+        // Use slot.provider and slot.key as identity.
+    }
+}
+```
+
+## Ownership
+
+See examples/player_slot.cpp for a complete registration function. It uses a food filter and a consumer-owned selection with no input handler. Compile the example with the SDK include directory on the header search path. In a real mod, clear or restore the consumer's selection when the player changes saves.
+
+RegisterSlot copies a PlayerSlot and its Definition during DataLoaded. Zero-initialize both, fill both structSize fields, supply a unique provider/key pair and use a process-lifetime context. The provider vrif.player is reserved. The first runtime generation closes registration. There are at most 64 slots, including up to 48 from player-slots.json. External slots require Accept, Choose, DidStore and Clear. Use a plain UTF-8 label, a relative mesh path or an empty holder, and requiredArmor equal to zero or a resolved armor FormID. Slot priority ranges from -100 to 100. Higher priority wins an overlap, with distance and then provider/key breaking ties.
+
+Set flags on the Definition to kEnabled and use rig skyrimvr-humanoid-v1. Supply a skeleton node, a row-major proper rotation matrix, local position and center, positive radius, physical hand mask and content mask. Units are Skyrim units. The editor reads degrees and composes Rz * Ry * Rx. Runtime placement overrides belong to the save. A slot ID change starts a different logical assignment. Keep the same ID to retain prior customization.
+
+Callbacks run synchronously during player updates, which can move between Skyrim jobs. Avoid blocking work, exceptions, re-entry and cross-frame engine pointers. Accept filters a runtime base FormID. DidStore runs after the framework verifies an item pickup or stow. Clear removes the consumer's assignment. Keep private filters and save migration in the consumer. Leave grip tracking, inventory transfer, previews, notification and routing to VRIF. See examples/player_slot.cpp in the SDK and the [wearable potion bag implementation](https://github.com/Vhodnoylogin/body-pouches/blob/dev/body-pouches-2/development/src/main/plugin.cpp).
+
+Choose receives the slot context, a read-only array of PlayerStock records and a length. Each row gives the runtime base FormID, one content category and a positive count. For a physical withdrawal the count excludes units the stock adapter cannot safely separate. For equipment it is the inventory count, with hand-specific eligibility checked during equip. The collection is limited to the slot's content mask. Its order is unspecified and the pointer expires when Choose returns. Return a form from that array, or zero for no selection. VRIF skips Choose for an empty array and checks the answer before mutating inventory. Accept runs on the selected form and can veto it.
+
+The VR-only CommonLib 3.7.0 Actor layout used in this build generated an incorrect pickup dispatch at virtual index 0xCD. The adapter uses CommonLib's cross-runtime virtual indices 0xCE for pickup and 0xA8 for drawing in VR. Keep the VR node-size check in the scene adapter. Recheck the dispatches when changing CommonLib.
+
+One optional RegisterEquipment adapter can extend all slots without registering a zone. Prepare receives the requested base and logical offhand after conversion from physical handedness. Return the original form for native handling, a form owned by the adapter for an alternate representation, or zero for rejection. Original maps equipped forms back to inventory identities. Update reconciles plugin-owned data per generation. Either Hand uses this contract in development/addons/either-hand/plugin.cpp.
+
+## Observation and failure
+
+CopyState returns one immutable snapshot by copy. BufferTooSmall reports the required count without partial rows. Unavailable covers startup, paused or incomplete frames. Compare generation, epoch and frame before correlating observations. Presence, availability, overlap and confirmed action are distinct. PlayerView.latest holds one event and sequence, with no replay. A private provider can expose its assignment separately. The SDK only reports the built-in assignment field for player-managed slots.
+
+PlayerSlotState.presentation reports the last scene update for a holder or preview. None covers unavailable slots and empty displays. Pending means the scene has yet to report the change. Ready means the adapter successfully attached and positioned the requested model. Failed indicates a load or placement error. A gesture can change assignment before the next scene update. Check gameplay via the inventory and equipment, separately from visibility. Ready gives no guarantee of physical fit, clipping or visibility from the HMD.
+
+The VRIK adapter observes native attempts and leaves holsters under VRIK control. HIGGS 001 provides held references, events and external grab requests. It cannot reserve a shared input window or guarantee a grab. VRIF correlates identity, physical hand, frame and equipment, and never repeats an uncertain inventory removal. ReleasedToWorld means the object was left in the world. Unconfirmed is not proof of success or permission to repeat a transfer. A holster or HIGGS storage zone overlapping the same location can still consume input. PLANCK has no required private interface.
+
+The stock Vive map assigns the grip button to Shout and Sneak Or Jump. A late SKSEVRInterface controller callback clears only the relevant device's grip press in the game-facing copy. It anticipates a press from a free hand inside a zone, covers a grip started there through its release, and accounts for the brief HIGGS delayed input. The hand window expires without fresh player updates. Other buttons and axes are preserved. A trigger, blocked UI, changed controller or an outside grip already held on entry cannot start a new slot gesture. No global control-map, action binding or INI changes are needed. Mod-specific remapping and callback order still require integration checks.
+
+## Source and verification
+
+The build uses the published VRIK SDK 0.8.7 with VRIK 0.8.9 and HIGGS 1.10.10 interface 001. PLANCK 0.8.3 may be present. The header SHA-256 pins are in development/tools/build_player.py. The Body Pouches 2 selection, settings and assignment migration derive from the owner's MIT-licensed body-pouches prototype (revision f99aed20f86df49a88558ebeeddd0b46cf5faaea). The BPCH identity and BP2A migration remain local to that module. Player bindings use BSPL and resolve saved FormIDs on load. The classic Body Pouches Autotest suite targets a different plugin.
+
+Use CMake with MSVC and the SKSE source directory containing sksevr/skse64/PluginAPI.h. The VRIK directory contains vrikinterface001.h and the HIGGS directory contains include/higgsinterface001.h. Supply offline dependency directories under DEPS using these revisions.
+
+| Directory | Git revision |
+|---|---|
+| commonlibsse-src | c4ab853d095e81e3390b282d7ba01ab2f24ebf25 |
+| fmt-src | 0c9fce2ffefecfdce794e1859584e25877b7b592 |
+| spdlog-src | 8e5613379f5140fefb0b60412fbf1f5406e7c7f8 |
+| rapidcsv-src | 68f57cc6c83d5e0992904398822453489d8dfac1 |
+| nlohmann_json-src | 9cca280a4d0ccf0c08f47a99aa71d1b0e52f8d03 |
+
+```text
+python -B development/tools/build_player.py --skse SKSE --higgs HIGGS --vrik VRIK --deps DEPS --output OUT
+python -I -B development/tools/package_player.py --bin OUT/native/Release --deps DEPS --output NEW_RELEASE_DIRECTORY
+node development/tools/morphbench/qa/check.cjs
+python -I -B development/tools/morphbench/pack.py --kit --output NEW_EDITOR_DIRECTORY
+```
+
+The three archives contain the manager, Either Hand and the player SDK. The separate [Body Pouches project](https://github.com/Vhodnoylogin/body-pouches/tree/dev/body-pouches-2) consumes the unpacked SDK. No other mod source tree is needed to package these three archives.
+
+Build output must be external to the checkout. The player build enables BODY_SLOTS_PLAYER and BODY_SLOTS_STOCK_HIGGS. Run CTest and the package tests on that configuration. The SDK and MorphBench plugin install outside the game. For automated VR checks the read-only observer in development/src/test/vrif-observer belongs to a separate private test packet. Never include it in runtime archives.
