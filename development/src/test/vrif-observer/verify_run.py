@@ -1065,7 +1065,7 @@ def verify_models(data, case):
             state(label,"waist.right",right)
         retired_gear(data["Equipped Reverse"],data["Stow returned shield"])
         retired_gear(data["Stow returned shield"],data["Stow returned greatsword"])
-        for name in ("Equipped Reverse","Check Reverse view","Check Standard view","Restored loadout"):
+        for name in ("Equipped Reverse","Equipped Standard","Check Reverse view","Check Standard view","Restored loadout"):
             if name in data:
                 mounted_gear(data[name])
                 if name.startswith("Check "):
