@@ -97,11 +97,14 @@ def build(sample, kind, offhand, bag_form, cycle, independent=None, relay=False,
         snap.update(name=name, timeout=20)
         snap.pop("poll", None)
         expected = dict(serviceStatus=0, grabStatus=0, sameFrame=True)
-        # The first raw HIGGS frame in a newly loaded world has no previous
-        # frame to compare. Only poll the read-only readiness observation.
-        if name in ("Observe restored state", "Observe restored equipment"):
+        # After loading a world or equipping the first sword, the HIGGS
+        # observation may precede the matching player frame. Keep the input
+        # single-shot and wait only on the stationary read-only observation.
+        if name in ("Observe restored state", "Observe restored equipment", "Equipped before moving"):
             snap["poll"] = True
-            snap["args"]["subjectSampling"] = dict(samples=12,intervalSeconds=.5,
+            initial = name == "Equipped before moving"
+            snap["args"]["subjectSampling"] = dict(samples=6 if initial else 12,
+                                                   intervalSeconds=.2 if initial else .5,
                                                    identityPaths={"actor.form":"targetFormId"})
         expected.update(values)
         snap["assert"].extend(dict(path="result."+key, equals=value) for key,value in expected.items())

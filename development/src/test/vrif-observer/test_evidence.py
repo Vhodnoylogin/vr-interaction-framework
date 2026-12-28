@@ -932,6 +932,22 @@ class Evidence(unittest.TestCase):
                 self.assertEqual(s["args"]["operation"], "sample")
                 self.assertEqual(s["args"]["subjectSampling"]["identityPaths"],{"actor.form":"targetFormId"})
 
+    def test_equipped_readiness_keeps_one_input_and_strict_contact(self):
+        steps=build(sample("vrif.player-slots"),"move",False,None,True,assigned=True)["steps"]
+        self.assertEqual(sum(r["name"]=="Ready sword" for r in steps),1)
+        self.assertEqual(sum(r["name"]=="Equip at belt" for r in steps),1)
+        self.assertFalse(any(r.get("poll") and r["tool"]!="test-extension" for r in steps))
+        snapshot,=[r for r in steps if r["name"]=="Equipped before moving"]
+        self.assertTrue(snapshot["poll"])
+        self.assertEqual(snapshot["args"]["operation"],"sample")
+        self.assertEqual(snapshot["args"]["subjectSampling"],
+                         dict(samples=6,intervalSeconds=.2,identityPaths={"actor.form":"targetFormId"}))
+        rules={r["path"]:r["equals"] for r in snapshot["assert"] if "equals" in r}
+        self.assertEqual(rules["result.serviceStatus"],0)
+        self.assertIs(rules["result.sameFrame"],True)
+        self.assertEqual(rules["result.contact.right"],"vrif.player/waist.right")
+        self.assertEqual(rules["result.equipment.right"],0x12EB7)
+
     def test_readiness_sample(self):
         first = dict(provider="vrif_player_slots",ok=True,readOnly=True,process=1,lifecycleEpoch=3,
                      actor={"form":20},eventsComplete=False,serviceStatus=8)
