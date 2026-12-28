@@ -22,6 +22,10 @@ void observe() {
 
 ## Ownership
 
+FindPlayerService checks the v1 size, version and all three required methods. A complete table can still return Status::Unavailable from CopyState until a world frame exists. Check the result of each call.
+
+Zero the entire destination array before replacing a Definition string with a shorter value. Every byte after the first NUL must be zero. This keeps equivalent definitions byte-identical and prevents stale suffixes from surviving a rename.
+
 See examples/player_slot.cpp for a complete registration function. It uses a food filter and a consumer-owned selection with no input handler. Compile the example with the SDK include directory on the header search path. In a real mod, clear or restore the consumer's selection when the player changes saves.
 
 RegisterSlot copies a PlayerSlot and its Definition during DataLoaded. Zero-initialize both, fill both structSize fields, supply a unique provider/key pair and use a process-lifetime context. The provider vrif.player is reserved. The first runtime generation closes registration. There are at most 64 slots, including up to 48 from player-slots.json. External slots require Accept, Choose, DidStore and Clear. Use a plain UTF-8 label, a relative mesh path or an empty holder, and requiredArmor equal to zero or a resolved armor FormID. Slot priority ranges from -100 to 100. Higher priority wins an overlap, with distance and then provider/key breaking ties.

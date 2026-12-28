@@ -9,6 +9,6 @@ inline const PlayerApi* FindPlayerService() noexcept {
     if (!module) return nullptr;
     auto query = reinterpret_cast<QueryPlayerInterface>(GetProcAddress(module, "BodySlots_QueryPlayerInterface"));
     auto* api = query ? query(kPlayerApiVersion, sizeof(PlayerApi)) : nullptr;
-    return api && api->structSize == sizeof(PlayerApi) && api->version == kPlayerApiVersion ? api : nullptr;
+    return IsCompletePlayerApi(api) ? api : nullptr;
 }
 } // namespace body_slots

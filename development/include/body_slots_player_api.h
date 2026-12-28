@@ -90,5 +90,12 @@ static_assert(sizeof(PlayerApi) == 32 && sizeof(PlayerEquipment) == 40);
 static_assert(sizeof(PlayerEvent) == 64 && sizeof(PlayerView) == 104);
 static_assert(sizeof(PlayerSlotState) == 168 && sizeof(PlayerSlot) == 752 && std::is_trivially_copyable_v<PlayerSlot>);
 using QueryPlayerInterface = const PlayerApi* (BS_CALL *)(std::uint32_t, std::uint32_t);
+
+// All three callbacks are mandatory in v1. This checks the table only.
+// A valid service may still have no current game frame.
+inline bool IsCompletePlayerApi(const PlayerApi* api) noexcept {
+    return api && api->structSize == sizeof(PlayerApi) && api->version == kPlayerApiVersion &&
+        api->RegisterSlot && api->RegisterEquipment && api->CopyState;
+}
 } // namespace body_slots
 // BodySlots_QueryPlayerInterface(1, sizeof(body_slots::PlayerApi))

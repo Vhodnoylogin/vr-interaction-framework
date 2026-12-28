@@ -229,6 +229,20 @@ void controllerTests() {
         CHECK(!gate.consumes(id-1,1500));
     }
 }
+void serviceDiscoveryTests() {
+    const auto* service = BodySlots_QueryPlayerInterface(kPlayerApiVersion, sizeof(PlayerApi));
+    CHECK(!IsCompletePlayerApi(nullptr));
+    CHECK(IsCompletePlayerApi(service));
+    for (unsigned mask = 1; mask < 32; ++mask) {
+        auto partial = *service;
+        if (mask & 1) partial.RegisterSlot = nullptr;
+        if (mask & 2) partial.RegisterEquipment = nullptr;
+        if (mask & 4) partial.CopyState = nullptr;
+        if (mask & 8) ++partial.version;
+        if (mask & 16) --partial.structSize;
+        CHECK(!IsCompletePlayerApi(&partial));
+    }
+}
 void serviceTests() {
     using namespace fixture;
     api=BodySlots_QueryPlayerInterface(1,sizeof(PlayerApi));
@@ -400,7 +414,7 @@ int main(int argc, char** argv) {
             std::printf("PASS %zu player definitions\n",settings.slots.size());
             return 0;
         }
-        configTests(); gestureTests(); controllerTests(); serviceTests(); withdrawalTests(); offsetRegionTests();
+        configTests(); gestureTests(); controllerTests(); serviceDiscoveryTests(); serviceTests(); withdrawalTests(); offsetRegionTests();
         std::printf("PASS %d checks covering player slots, real runtime, captured input and offset regions\n",checks);
         return 0;
     } catch (const std::exception& error) { std::fprintf(stderr,"FAIL %s\n",error.what()); return 1; }

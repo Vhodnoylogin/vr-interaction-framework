@@ -31,7 +31,8 @@ enum Content : std::uint32_t {
 enum ScaleMode : std::uint32_t { AnchorScale = 0 };
 constexpr std::uint32_t kEnabled = 1;
 
-// Names/keys are bounded NUL-terminated ASCII. provider:key is the stable identity.
+// Definition strings are bounded NUL-terminated ASCII. Zero all bytes after
+// the first NUL, including when reusing a record. provider:key is the stable identity.
 // v1 supports skyrimvr-humanoid-v1, Skyrim engine units, Z up and right-handed axes.
 // A spherical access region is explicit; it does not derive from item type/model bounds.
 struct Definition {
