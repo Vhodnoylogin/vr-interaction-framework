@@ -12,8 +12,8 @@ Requires the installed x64 MSVC toolchain and public SDK headers, like build.py.
 All generated C++, executables, logs and source-pin manifests go to a new/empty
 --output directory outside Git. Production sources remain untouched.
 
-Example:
-  python -B development/tools/run_instance_boundary_tests.py --sdk-root <sdk> --output <evidence>
+Example from this directory:
+  python -B run_instance_boundary_tests.py --sdk-root <sdk> --output <evidence>
 """
 import argparse
 import hashlib
@@ -52,6 +52,7 @@ CPP = r'''
 #undef private
 #include "instances.cpp"
 #include "registry.cpp"
+#include "runtime.h"
 using namespace body_slots;
 using namespace body_slots::detail;
 unsigned checks = 0;
@@ -69,7 +70,7 @@ std::vector<std::uint8_t> RegistryBytes() {
     };
     append(s.clients); append(s.records); append(s.customizers); append(s.customizations);
     auto saved = std::make_unique<InstanceCustomizationData>();
-    s.instanceCustomizations.CopyTo(*saved); append(*saved);
+    s.instanceCustomizations.CopyTo(*saved); append(*saved); append(s.runtimeCustomizations);
     append(s.instances.state_); append(s.count); append(s.revision); append(s.nextToken);
     append(s.nextSlot); append(s.nextDefinitionRevision); append(s.configurationRevision);
     return bytes;
@@ -78,6 +79,7 @@ void ResetFixture() {
     auto& s = State(); s.clients={}; s.records={}; s.customizers={}; s.customizations={};
     auto savedReset = std::make_unique<InstanceCustomizationStore::Candidate>();
     s.instanceCustomizations.PrepareReset(*savedReset); s.instanceCustomizations.Apply(*savedReset);
+    s.runtimeCustomizations={};
     s.instances.state_={}; s.count=0;
     s.revision=s.nextToken=s.nextSlot=s.nextDefinitionRevision=s.configurationRevision=1;
 }
@@ -289,8 +291,7 @@ struct PluginState { std::filesystem::path packages; };
 PluginState& State() { static PluginState state; return state; }
 unsigned warnings=0, nextCalls=0, readCalls=0; bool offered=false;
 std::vector<std::uint8_t> payload;
-constexpr UInt32 kConfigurationRecord=0x46435342;
-constexpr UInt32 kInstanceConfigurationRecord=0x49435342;
+@@CONFIG_RECORDS@@
 void Log(const std::filesystem::path&, const std::string&) noexcept { ++warnings; }
 bool Next(UInt32* type,UInt32* version,UInt32* length) {
     ++nextCalls; if(offered) return false; offered=true;
@@ -370,7 +371,8 @@ def main():
     args = parser.parse_args()
     sdk = args.sdk_root.resolve()
     output = args.output.resolve()
-    if output == ROOT.parent or ROOT.parent in output.parents or any((p / ".git").exists() for p in (output, *output.parents)):
+    repository = ROOT if (ROOT / "CMakeLists.txt").is_file() else ROOT.parent
+    if output.is_relative_to(repository) or any((p / ".git").exists() for p in (output, *output.parents)):
         parser.error("--output must be outside Git checkouts")
     if output.exists() and (not output.is_dir() or any(output.iterdir())):
         parser.error("--output must be new or empty to preserve previous evidence")
@@ -379,18 +381,27 @@ def main():
             parser.error(f"public SDK header not found: {sdk / relative}")
     output.mkdir(parents=True, exist_ok=True)
 
-    helper = ROOT / "development/tools/build.py"
-    pins = [ROOT / relative for relative in (
-        "src/main/instances.h", "src/main/instances.cpp", "src/main/registry.cpp", "src/main/plugin.cpp",
-        "src/main/validation.h", "src/main/validation.cpp", "src/main/configuration.h",
-        "src/main/configuration_serialization.cpp", "src/main/runtime_token.h",
-        "src/main/instance_configuration.h", "src/main/instance_configuration.cpp",
-        "include/body_slots_api.h", "include/body_slots_instance_api.h",
-        "include/body_slots_configuration_api.h", "include/body_slots_instance_configuration_api.h",
-    )] + [sdk / "sksevr/skse64/PluginAPI.h", helper, Path(__file__).resolve()]
+    helper = Path(__file__).with_name("build.py").resolve()
+    spec = importlib.util.spec_from_file_location("body_build_helpers", helper)
+    helpers = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(helpers)
+    project, core = helpers.core_sources()
+    src = next(path.parent for path in core if path.name == "registry.cpp")
+    plugin_path = src / "plugin.cpp"
+    included = {src / "registry.cpp", src / "instances.cpp"}
+    if not included.issubset(core):
+        raise RuntimeError("registry fixture no longer matches BS_CORE")
+    pins = [*core, plugin_path, *src.rglob("*.h"), *(ROOT / "include").glob("*.h"),
+            sdk / "common/ITypes.h", sdk / "sksevr/skse64/PluginAPI.h", helper,
+            project / "CMakeLists.txt", Path(__file__).resolve()]
     hashes = {str(path): hashlib.sha256(path.read_bytes()).hexdigest() for path in pins}
-    commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
-    plugin = (ROOT / "src/main/plugin.cpp").read_text(encoding="utf-8")
+    commit = None
+    if (project / ".git").exists():
+        commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=project, text=True).strip()
+    plugin = plugin_path.read_text(encoding="utf-8")
+    records = re.findall(r"^constexpr UInt32 k(?:Instance|Runtime)?ConfigurationRecord\s*=\s*0x[\dA-Fa-f]+;", plugin, re.M)
+    if len(records) != 3:
+        raise RuntimeError("review SKSE record definitions")
     begin = extract(plugin, "bool BeginSaveScope(")
     load = extract(plugin, "void OnLoad(")
     guard = "if (!BeginSaveScope(&loadView)) return;"
@@ -399,22 +410,19 @@ def main():
     unchecked = load.replace("void OnLoad(", "void OnLoadUnchecked(", 1).replace(
         guard, "(void)BeginSaveScope(&loadView); /* test-only unchecked-reset negative control */", 1)
     fixture = output / "instance_boundary_fixture.cpp"
-    fixture.write_text(CPP.replace("@@PLUGIN_CURRENT@@", begin + "\n" + load)
+    fixture.write_text(CPP.replace("@@CONFIG_RECORDS@@", "\n".join(records))
+                       .replace("@@PLUGIN_CURRENT@@", begin + "\n" + load)
                        .replace("@@PLUGIN_UNSAFE@@", unchecked), encoding="utf-8")
 
-    spec = importlib.util.spec_from_file_location("body_build_helpers", helper)
-    helpers = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(helpers)
     env = helpers.vs_environment()
     compiler = shutil.which("cl.exe", path=env.get("Path", env.get("PATH")))
     if not compiler:
         raise RuntimeError("MSVC x64 compiler unavailable")
     executable = output / "instance_boundary_fixture.exe"
-    command = [compiler, "/nologo", "/std:c++17", "/EHsc", "/MD", "/O2", "/W4", "/Bv", "/permissive-",
-               "/D_CRT_SECURE_NO_WARNINGS", "/I" + str(ROOT / "include"), "/I" + str(ROOT / "src"), "/I" + str(ROOT / "src/main"),
+    command = [compiler, "/nologo", "/std:c++20", "/utf-8", "/EHsc", "/MD", "/O2", "/W4", "/Bv", "/permissive-",
+               "/D_CRT_SECURE_NO_WARNINGS", "/I" + str(ROOT / "include"), "/I" + str(ROOT / "src"), "/I" + str(src),
                "/I" + str(sdk), "/I" + str(sdk / "sksevr"), "/Fo" + str(output) + os.sep,
-               "/Fe:" + str(executable), str(fixture), str(ROOT / "src/main/validation.cpp"),
-               str(ROOT / "src/main/configuration_serialization.cpp"), str(ROOT / "src/main/instance_configuration.cpp"),
+               "/Fe:" + str(executable), str(fixture), *[str(p) for p in core if p not in included],
                "/link", "/INCREMENTAL:NO",
                "/MACHINE:X64", "/STACK:8388608"]
     compiled = subprocess.run(command, cwd=output, env=env, capture_output=True)

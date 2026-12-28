@@ -1,4 +1,4 @@
-"""Actual public Body Slots/HIGGS inventory-provider protocol; no game/engine SDK."""
+"""Exercise the ordinary inventory adapter with real VRIF and HIGGS core code."""
 import argparse
 import hashlib
 import json
@@ -7,33 +7,83 @@ import re
 import shutil
 import subprocess
 import sys
-sys.dont_write_bytecode=True
-ROOT=Path(__file__).resolve().parents[2]
-sys.path.insert(0,str(ROOT/'tools'))
-from build import vs_environment
+
+sys.dont_write_bytecode = True
+HERE = Path(__file__).resolve()
+ROOT = next(root for root in HERE.parents if (root / "cmake/HiggsServices.cmake").is_file())
+sys.path.insert(0, str(ROOT / "tools"))
+from build import core_sources, vs_environment
+
+
 def main():
-    parser=argparse.ArgumentParser();parser.add_argument('--higgs-root',type=Path,required=True);parser.add_argument('--build-dir',type=Path,required=True);args=parser.parse_args();out=args.build_dir.resolve();higgs=args.higgs_root.resolve()
-    if out==ROOT.parent or ROOT.parent in out.parents:parser.error('External output required')
-    out.mkdir(parents=True,exist_ok=True);env=vs_environment();cl=shutil.which('cl.exe',path=env.get('Path',env.get('PATH')))
-    cmake=(ROOT.parent/'CMakeLists.txt').read_text();core=[ROOT.parent/p for p in re.search(r'set\(BS_CORE ([^)]+)\)',cmake)[1].split()]
-    closure=ROOT/'cmake/HiggsServices.cmake';services=[higgs/p for p in re.findall(r'"\$\{HIGGS_SERVICE_ROOT\}/(src/[^"\n]+\.cpp)"',closure.read_text())]
-    helper=ROOT/'examples/ordinary_inventory_provider.cpp';test=ROOT/'src/test/inventory_provider_tests.cpp'
-    service_headers=[higgs/p for p in re.findall(r'"\$\{HIGGS_SERVICE_ROOT\}/(include/[^"\n]+\.h)"',closure.read_text())]
-    paths=list(dict.fromkeys(core+services+service_headers+[helper,test,closure,ROOT/'examples/ordinary_inventory_provider.h',ROOT.parent/'CMakeLists.txt',Path(__file__)]+list((ROOT/'include').glob('*.h'))+list((ROOT/'src/main').glob('*.h'))+list((higgs/'include').glob('higgs*.h'))))
-    pins={str(p):hashlib.sha256(p.read_bytes()).hexdigest() for p in paths};commands=[]
-    def run(name,argv):
-        argv=list(map(str,argv));p=subprocess.run(argv,cwd=out,env=env,capture_output=True);(out/(name+'.log')).write_bytes(p.stdout+p.stderr);commands.append({'argv':argv,'exitCode':p.returncode})
-        if p.returncode:raise RuntimeError(name+' failed; see '+str(out/(name+'.log')))
-        print(name+': passed',flush=True)
-    includes=[f'/I{ROOT/"include"}',f'/I{ROOT/"src"}',f'/I{ROOT/"src/main"}',f'/I{ROOT/"examples"}',f'/I{higgs/"include"}']
-    flags=[cl,'/nologo','/EHsc','/O2','/W4','/permissive-','/D_CRT_SECURE_NO_WARNINGS',*includes]
-    contracts=out/'public-higgs-contracts';contracts.mkdir(exist_ok=True)
-    for name in ['higgshandapi.h','higgsabitypes.h','higgsinput.h','higgsphysics.h','higgsobservations.h','higgsnativeinterop.h','higgstransactions.h']:
-        shutil.copyfile(higgs/'include'/name,contracts/name)
-    sdk_flags=[cl,'/nologo','/EHsc','/O2','/W4','/WX','/permissive-',f'/I{ROOT/"include"}',f'/I{ROOT/"examples"}',f'/I{contracts}']
-    obj=out/'ordinary_provider.obj';run('sdk-compile',[*sdk_flags,'/std:c++20','/c',helper,f'/Fo{obj}'])
-    exe=out/'inventory_provider_tests.exe';run('compile',[*flags,'/std:c++20',*core,*services,test,obj,f'/Fe{exe}','/link','/STACK:8388608']);run('protocol',[exe])
-    for p in paths:
-        if hashlib.sha256(p.read_bytes()).hexdigest()!=pins[str(p)]:raise RuntimeError('Source changed: '+str(p))
-    (out/'inventory-provider-manifest.json').write_text(json.dumps({'commands':commands,'sourceSha256':pins,'gameStarts':0,'qualification':'Actual public tables and Body Slots/HIGGS inventory/transaction coordinators with explicit fake native engine/physical observations. No gameplay, SKSE engine or rendering qualification.'},indent=2)+'\n')
-if __name__=='__main__':main()
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--higgs-root", type=Path, required=True)
+    parser.add_argument("--build-dir", type=Path, required=True)
+    args = parser.parse_args()
+    project, core = core_sources()
+    out = args.build_dir.resolve()
+    higgs = args.higgs_root.resolve()
+    if out.is_relative_to(project) or out.is_relative_to(higgs):
+        parser.error("Use a build directory outside the VRIF and HIGGS sources")
+    out.mkdir(parents=True, exist_ok=True)
+    env = vs_environment()
+    cl = shutil.which("cl.exe", path=env.get("Path", env.get("PATH")))
+    if not cl:
+        raise RuntimeError("x64 compiler not found")
+
+    # Follow the same source manifest and isolated public include set as CMake.
+    closure = ROOT / "cmake/HiggsServices.cmake"
+    manifest = closure.read_text(encoding="utf-8")
+    services = [higgs / p for p in re.findall(r'"\$\{HIGGS_SERVICE_ROOT\}/(src/[^"\n]+\.cpp)"', manifest)]
+    cmake = project / "CMakeLists.txt"
+    declarations = re.search(r"list\(APPEND BS_HIGGS_CONTRACTS\s+([^)]+)\)", cmake.read_text(encoding="utf-8"))
+    if not services or not declarations:
+        raise RuntimeError("Review the HIGGS test sources and public include list")
+    headers = declarations[1].split()
+    if any(not re.fullmatch(r"higgs[a-z0-9_]+\.h", name) for name in headers):
+        raise RuntimeError("Invalid HIGGS contract file name")
+    helper = ROOT / "examples/ordinary_inventory_provider.cpp"
+    test = HERE.with_name("inventory_provider_tests.cpp")
+    paths = [*core, *services, closure, helper, helper.with_suffix(".h"), test, cmake,
+             HERE, ROOT / "tools/build.py", *(ROOT / "include").glob("*.h"),
+             *(ROOT / "src").rglob("*.h"), *(higgs / "include").glob("*.h")]
+    pins = {str(path): hashlib.sha256(path.read_bytes()).hexdigest() for path in paths}
+    commands = []
+
+    def run(name, argv):
+        argv = list(map(str, argv))
+        result = subprocess.run(argv, cwd=out, env=env, capture_output=True)
+        log = out / (name + ".log")
+        log.write_bytes(result.stdout + result.stderr)
+        commands.append({"argv": argv, "exitCode": result.returncode})
+        if result.returncode:
+            raise RuntimeError(f"{name} failed. See {log}")
+        print(f"{name} passed", flush=True)
+
+    contracts = out / "public-higgs-contracts"
+    contracts.mkdir(exist_ok=True)
+    if any(path.name not in headers for path in contracts.iterdir()):
+        raise RuntimeError("Unexpected files in the isolated contract directory")
+    for name in headers:
+        shutil.copyfile(higgs / "include" / name, contracts / name)
+    # Compile the consumer without access to internal HIGGS or game headers.
+    common = [cl, "/nologo", "/std:c++20", "/utf-8", "/EHsc", "/O2", "/W4", "/permissive-",
+              f'/I{ROOT / "include"}', f'/I{ROOT / "examples"}']
+    obj = out / "ordinary_provider.obj"
+    run("sdk-compile", [*common, "/WX", f"/I{contracts}", "/c", helper, f"/Fo{obj}"])
+    exe = out / "inventory_provider_tests.exe"
+    run("compile", [*common, "/D_CRT_SECURE_NO_WARNINGS", f'/I{ROOT / "src"}', f'/I{ROOT / "src/main"}',
+                    f'/I{higgs / "include"}', *core, *services, test, obj, f"/Fe{exe}", "/link", "/STACK:8388608"])
+    run("protocol", [exe])
+    for path in paths:
+        if hashlib.sha256(path.read_bytes()).hexdigest() != pins[str(path)]:
+            raise RuntimeError(f"Source changed during the check. Inspect {path}")
+    receipt = {
+        "commands": commands, "sourceSha256": pins, "gameStarts": 0,
+        "qualification": "Real provider and transaction services. Native engine and physical observations are fixtures."
+    }
+    (out / "inventory-provider-manifest.json").write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
+
+
+if __name__ == "__main__":
+    main()

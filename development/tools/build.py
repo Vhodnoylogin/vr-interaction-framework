@@ -5,11 +5,28 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def core_sources():
+    """Read the literal core list shared by both repository layouts."""
+    project = ROOT if (ROOT / "CMakeLists.txt").is_file() else ROOT.parent
+    source = (project / "CMakeLists.txt").read_text(encoding="utf-8")
+    match = re.search(r"set\(BS_CORE\s+([^)]+)\)", source)
+    if not match:
+        raise RuntimeError("missing BS_CORE source list")
+    files = [project / name for name in match.group(1).split()]
+    if not files or len(set(files)) != len(files) or any(
+        path.suffix != ".cpp" or not path.resolve().is_relative_to(ROOT / "src") or not path.is_file()
+        for path in files
+    ):
+        raise RuntimeError("invalid BS_CORE source list")
+    return project, files
 
 
 def vs_environment():
@@ -40,7 +57,10 @@ def main():
     parser.add_argument("--skip-tests", action="store_true")
     args = parser.parse_args()
     output = args.output.resolve()
-    if output == ROOT.parent or ROOT.parent in output.parents:
+    project, core = core_sources()
+    src = next(path.parent for path in core if path.name == "registry.cpp")
+    tests = ROOT / "src/test" if (ROOT / "src/test/runtime_tests.cpp").is_file() else ROOT / "tests"
+    if output.is_relative_to(project):
         parser.error("--output must be outside the Git source repository")
     sdk = args.sdk_root.resolve()
     for file in (sdk / "common/ITypes.h", sdk / "sksevr/skse64/PluginAPI.h", sdk / "sksevr/skse64_common/skse_version.h"):
@@ -56,13 +76,16 @@ def main():
     log.write_text("VR Interaction Framework standalone authored definitions and saved configuration build\n", encoding="utf-8")
     commands = []
     activation_results = []
-    source_paths = list((ROOT / "src").rglob("*.cpp")) + list((ROOT / "src").rglob("*.h")) + list((ROOT / "include").glob("*.h"))
-    source_paths += [(ROOT / p).resolve() for p in ("src/test/instance_activation_tests.cpp", "src/test/instance_activation_store_tests.cpp", "tools/build.py", "../README.md", "docs/instance-activation.md")]
-    source_pins = {str(p.relative_to(ROOT.parent)): hashlib.sha256(p.read_bytes()).hexdigest() for p in source_paths}
+    source_paths = sorted({*(ROOT / "src").rglob("*.cpp"), *(ROOT / "src").rglob("*.h"),
+                           *tests.glob("*.cpp"), *(ROOT / "include").glob("*.h"),
+                           ROOT / "tools/build.py", ROOT / "tools/author.py", tests / "test_author.py",
+                           ROOT / "examples/potion-belt.json", ROOT / "docs/instance-activation.md",
+                           project / "CMakeLists.txt", project / "README.md"})
+    source_pins = {str(p.relative_to(project)): hashlib.sha256(p.read_bytes()).hexdigest() for p in source_paths}
 
     def run(command):
         argv = [str(value) for value in command]
-        result = subprocess.run(argv, cwd=output, env=env, capture_output=True, text=True, timeout=180)
+        result = subprocess.run(argv, cwd=output, env=env, capture_output=True, text=True, errors="replace", timeout=180)
         commands.append({"argv": argv, "exitCode": result.returncode, "timeoutSeconds": 180})
         text = result.stdout + result.stderr
         with log.open("a", encoding="utf-8") as stream:
@@ -72,43 +95,57 @@ def main():
             raise RuntimeError(f"command failed ({result.returncode}); see {log}")
         return text
 
-    def compile_target(name, sources, dll=False):
-        obj = output / "obj" / name
-        obj.mkdir(parents=True, exist_ok=True)
-        extension = ".dll" if dll else ".exe"
-        target = output / (name + extension)
-        command = [compiler, "/nologo", "/std:c++20", "/EHsc", "/MD", "/O2", "/W4", "/permissive-", "/DUNICODE", "/D_UNICODE", "/D_CRT_SECURE_NO_WARNINGS",
-                   "/I" + str(ROOT / "include"), "/I" + str(ROOT / "src"), "/I" + str(ROOT / "src/main"), "/I" + str(sdk), "/I" + str(sdk / "sksevr"), "/Fo" + str(obj) + os.sep, "/Fe:" + str(target)]
+    options = [compiler, "/nologo", "/std:c++20", "/EHsc", "/MD", "/O2", "/W4", "/permissive-",
+               "/utf-8", "/DUNICODE", "/D_UNICODE", "/D_CRT_SECURE_NO_WARNINGS",
+               "/I" + str(ROOT / "include"), "/I" + str(ROOT / "src"), "/I" + str(src),
+               "/I" + str(sdk), "/I" + str(sdk / "sksevr")]
+    obj = output / "obj" / "core"
+    obj.mkdir(parents=True, exist_ok=True)
+    objects = {path.stem: obj / (path.stem + ".obj") for path in core}
+    if len(objects) != len(core):
+        raise RuntimeError("The core sources must have unique object filenames")
+    run([*options, "/c", "/Fo" + str(obj) + os.sep, *core])
+
+    def compile_target(name, source, linked=(), *, dll=False):
+        objects_dir = output / "obj" / name
+        objects_dir.mkdir(parents=True, exist_ok=True)
+        target = output / (name + (".dll" if dll else ".exe"))
+        command = [*options, "/Fo" + str(objects_dir) + os.sep, "/Fe:" + str(target)]
         if dll:
             command.append("/LD")
-        command.extend(ROOT / source for source in sources)
+        command.append(source)
+        command.extend(objects[unit] for unit in linked)
         command.extend(["/link", "/INCREMENTAL:NO", "/MACHINE:X64"])
         if dll:
             command.append("/IMPLIB:" + str(output / (name + ".lib")))
         else:
-            # Test code deliberately holds several maximum-size snapshots simultaneously.
+            # Tests hold several maximum-size snapshots simultaneously.
             command.append("/STACK:8388608")
         run(command)
         return target
 
-    dll = compile_target("BodySlots", ["src/main/registry.cpp", "src/main/runtime_saved.cpp", "src/main/zone_geometry.cpp", "src/main/content_policy.cpp", "src/main/manipulation.cpp", "src/main/instances.cpp", "src/main/instance_configuration.cpp", "src/main/validation.cpp", "src/main/configuration_serialization.cpp", "src/main/native_placement.cpp", "src/main/native_policy.cpp", "src/main/package.cpp", "src/main/runtime.cpp", "src/main/interaction_regions.cpp", "src/main/plugin.cpp"], True)
+    dll = compile_target("BodySlots", src / "plugin.cpp", objects, dll=True)
     package = output / "examples/potion-belt.bslots"
     run([sys.executable, "-B", ROOT / "tools/author.py", ROOT / "examples/potion-belt.json", "--output", package])
     if not args.skip_tests:
-        compile_target("consumer_fixture", ["src/test/consumer_fixture.cpp"], True)
-        native = compile_target("native_tests", ["src/test/native_tests.cpp", "src/main/validation.cpp", "src/main/package.cpp"])
-        configuration = compile_target("configuration_tests", ["src/test/configuration_tests.cpp", "src/main/registry.cpp", "src/main/runtime_saved.cpp", "src/main/zone_geometry.cpp", "src/main/content_policy.cpp", "src/main/instances.cpp", "src/main/instance_configuration.cpp", "src/main/validation.cpp", "src/main/configuration_serialization.cpp"])
-        instances = compile_target("instance_tests", ["src/test/instance_tests.cpp"])
-        activation = compile_target("instance_activation_tests", ["src/test/instance_activation_tests.cpp"])
-        activation_store = compile_target("instance_activation_store_tests", ["src/test/instance_activation_store_tests.cpp", "src/main/instances.cpp", "src/main/validation.cpp"])
-        instance_configuration = compile_target("instance_configuration_tests", ["src/test/instance_configuration_tests.cpp", "src/main/instance_configuration.cpp", "src/main/configuration_serialization.cpp", "src/main/validation.cpp"])
-        native_placement = compile_target("native_placement_tests", ["src/test/native_placement_tests.cpp"])
-        native_policy = compile_target("native_policy_tests", ["src/test/native_policy_tests.cpp"])
-        runtime = compile_target("runtime_tests", ["src/test/runtime_tests.cpp", "src/main/runtime.cpp", "src/main/interaction_regions.cpp", "src/main/registry.cpp", "src/main/runtime_saved.cpp", "src/main/zone_geometry.cpp", "src/main/content_policy.cpp", "src/main/instances.cpp", "src/main/instance_configuration.cpp", "src/main/validation.cpp", "src/main/configuration_serialization.cpp"])
-        run([runtime])
-        zones = compile_target("zone_tests", ["src/test/zone_tests.cpp", "src/main/runtime.cpp", "src/main/interaction_regions.cpp", "src/main/registry.cpp", "src/main/runtime_saved.cpp", "src/main/zone_geometry.cpp", "src/main/content_policy.cpp", "src/main/manipulation.cpp", "src/main/instances.cpp", "src/main/instance_configuration.cpp", "src/main/validation.cpp", "src/main/configuration_serialization.cpp"])
-        run([zones])
-        run([sys.executable, "-B", ROOT / "src/test/test_author.py"])
+        def build_test(name, linked=()):
+            return compile_target(name, tests / (name + ".cpp"), linked)
+
+        # DLL consumers link only their local codecs. The registry, runtime and
+        # zone tests deliberately exercise the production implementation directly.
+        compile_target("consumer_fixture", tests / "consumer_fixture.cpp", dll=True)
+        native = build_test("native_tests", ["validation", "package"])
+        configuration = build_test("configuration_tests", objects)
+        instances = build_test("instance_tests")
+        activation = build_test("instance_activation_tests")
+        activation_store = build_test("instance_activation_store_tests", ["instances", "validation"])
+        instance_configuration = build_test("instance_configuration_tests",
+                                            ["instance_configuration", "configuration_serialization", "validation"])
+        native_placement = build_test("native_placement_tests")
+        native_policy = build_test("native_policy_tests")
+        run([build_test("runtime_tests", objects)])
+        run([build_test("zone_tests", objects)])
+        run([sys.executable, "-B", tests / "test_author.py"])
         run([native, dll, package, output])
         run([configuration])
         run([instances, dll])
@@ -131,7 +168,7 @@ def main():
     for path in (dll, package):
         artifacts[path.name] = {"path": str(path), "bytes": path.stat().st_size, "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
     for path in source_paths:
-        if hashlib.sha256(path.read_bytes()).hexdigest() != source_pins[str(path.relative_to(ROOT.parent))]:
+        if hashlib.sha256(path.read_bytes()).hexdigest() != source_pins[str(path.relative_to(project))]:
             raise RuntimeError(f"source changed during build: {path}")
     activation_manifest = {"sourcePins": source_pins, "commands": commands, "compiler": compiler,
         "compilerSha256": hashlib.sha256(Path(compiler).read_bytes()).hexdigest(),
