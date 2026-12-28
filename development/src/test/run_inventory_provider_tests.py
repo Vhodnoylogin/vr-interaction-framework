@@ -44,6 +44,9 @@ def main():
         raise RuntimeError("Invalid HIGGS contract file name")
     helper = ROOT / "examples/ordinary_inventory_provider.cpp"
     test = HERE.with_name("inventory_provider_tests.cpp")
+    if not test.is_file():
+        # The development base still carries the protocol source in tests/.
+        test = ROOT / "tests" / test.name
     paths = [*core, *services, closure, helper, helper.with_suffix(".h"), test, cmake,
              HERE, ROOT / "tools/build.py", *(ROOT / "include").glob("*.h"),
              *(ROOT / "src").rglob("*.h"), *(higgs / "include").glob("*.h")]
