@@ -12,6 +12,16 @@ from package_player import archive, packages
 
 
 class PlayerPackages(unittest.TestCase):
+    def test_packager_rejects_pre_receipts_binary(self):
+        # Older builds still support the original Player v1 clients, but
+        # should not be bundled with this build's receipt documentation.
+        with tempfile.TemporaryDirectory() as tmp:
+            previous=Path(tmp)
+            image=(BIN/"BodySlots.dll").read_bytes()
+            symbol=b"BodySlots_CopyPlayerReceipts"
+            (previous/"BodySlots.dll").write_bytes(image.replace(symbol,bytes(len(symbol))))
+            self.assertRaises(ValueError,packages,previous,DEPS)
+
     def test_runtime_discovery(self):
         lib=ct.CDLL(str(BIN/"BodySlots.dll"))
         query=lib.BodySlots_QueryPlayerInterface

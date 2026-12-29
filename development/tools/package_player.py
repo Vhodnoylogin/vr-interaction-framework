@@ -16,7 +16,7 @@ LICENSES = {"commonlibsse": "LICENSE", "fmt": "LICENSE", "spdlog": "LICENSE",
 def packages(binary, deps):
     dll = (binary/"BodySlots.dll").read_bytes()
     required = (b"SKSEPlugin_Load", b"SKSEPlugin_Query", b"BodySlots_QueryPlayerInterface",
-                b"BodySlots_QueryStockGrabInterface")
+                b"BodySlots_QueryStockGrabInterface", b"BodySlots_CopyPlayerReceipts")
     if not dll.startswith(b"MZ") or any(key not in dll for key in required):
         raise ValueError("Expected the playable stock adapter")
     docs = "docs/VRIF-Player-Slots/"
