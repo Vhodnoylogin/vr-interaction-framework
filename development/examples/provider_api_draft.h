@@ -98,8 +98,9 @@ struct HiggsInput {
     Status (*CopyHands)(Id epoch,Hands*);
     Status (*OfferAction)(Id client,const Offer*,Id* operation);
     Status (*Check)(Id client,const Grant*);
-    // Resolve the chosen gesture once. No new hands, channels or time.
-    Status (*Resolve)(Id client,const Grant*,const Offer* choice);
+    // A successful choice replaces the initial grant. Replaying the same
+    // choice with the initial grant returns the same narrowed grant.
+    Status (*Resolve)(Id client,const Grant* initial,const Offer* choice,Grant* active);
     Status (*GrabExact)(Id client,const Grant*,Side,const Ref*);
     Status (*SetGrip)(Id client,const Grant*,Side,Id hold,Id expectedRevision,const Pose*);
     Status (*Finish)(Id client,const Grant*,Stage,U reason);
@@ -160,11 +161,18 @@ struct Claim {
     Id id, publicOwner, deadlineNs;
     U channel, reason;
 };
+struct ClaimView {
+    Stamp stamp;
+    Id revision;
+    Side physical;
+    U count;
+};
 struct Pcvr {
     Table info;
     CopyBody CopyPlayerBody;
     Status (*CopyWeapon)(Id epoch,Side,Weapon*);
-    Status (*CopyClaims)(Id epoch,Side,Stamp*,Claim*,U capacity,U* needed);
+    // 0 asks for the latest complete set. Pin the revision for buffer retries.
+    Status (*CopyClaims)(Id epoch,Side,Id expectedRevision,ClaimView*,Claim*,U capacity);
     Status (*Open)(const char* provider,Id* client);
     Status (*Acquire)(Id client,const Weapon*,U channels,U maxMs,Id* claim);
     Status (*MoveGrip)(Id client,Id claim,const Weapon* expected,const Pose* requested);
@@ -189,6 +197,8 @@ struct Ppb {
     CopyBody CopyActorBody;
     Status (*CopyAddresses)(const Selection*,Address*,U capacity,U* needed);
     Status (*Subscribe)(const Selection*,OnTouch,void* context,Id* subscription);
+    // "after" is an exclusive serial. Report the last completed scan even
+    // when it contains no events. A gap never implies contact end.
     Status (*CopyTouches)(const Selection*,Id after,Touch*,U capacity,U* count,Id* newest,Id* scan);
     Status (*Unsubscribe)(Id subscription);
 };
