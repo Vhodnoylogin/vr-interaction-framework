@@ -15,7 +15,8 @@ enum class Side : U { unknown, left, right, center };
 enum class Role : U { unknown, main, off };
 enum class Phase : U { unknown, input, postIK, postPhysics, postContact };
 struct Table { U bytes, revision; Id features; };
-using QueryTable = const Table* (*)(U revision, U bytes);
+// A provider can expose multiple independent tables, e.g. input and physics.
+using QueryTable = const Table* (*)(const char* tableName, U revision, U bytes);
 struct Stamp {
     Id epoch, frame, monotonicNs;
     Phase phase;
@@ -42,11 +43,11 @@ struct HolsterNotice {
 enum class Edge : U { down=1, up, lost };
 enum Channel : U {
     button=1, object=2, equipment=4, support=8, gripPose=16, inertia=32,
-    collision=64, feedback=128, palmGeometry=256
+    collision=64, feedback=128, palmGeometry=256, damage=512
 };
-enum HandValidity : U { tracked=1, holdKnown=2, palmKnown=4, targetKnown=8, mappingKnown=16 };
+enum HandValidity : U { tracked=1, holdKnown=2, palmKnown=4, targetKnown=8, mappingKnown=16, inputKnown=32 };
 enum HandRole : U { holding=1, primaryGrip=2, supporting=4, manipulating=8 };
-enum class Control : U { grip=1, trigger };
+enum class Control : U { grip=1, trigger=2 };
 struct Press {
     Stamp stamp;
     Id input, sequence;
@@ -62,10 +63,10 @@ struct Hand {
     Id hold, body, gripRevision;
     Ref held;
     Pose palm, targetPalm, gripInPalm;
-    U roles, availableChannels;
+    U roles, availableChannels, pressedControls, reserved;
 };
 struct Hands { Stamp stamp; Hand side[2]; };
-enum class Action : U { grab=1, store, draw, move, support, release };
+enum class Action : U { grab=1, store, draw, move, support, release, slotGesture, clear };
 struct Offer {
     Id epoch, input, localAction, target, targetRevision;
     Action kind;
@@ -97,6 +98,8 @@ struct HiggsInput {
     Status (*CopyHands)(Id epoch,Hands*);
     Status (*OfferAction)(Id client,const Offer*,Id* operation);
     Status (*Check)(Id client,const Grant*);
+    // Resolve the chosen gesture once. No new hands, channels or time.
+    Status (*Resolve)(Id client,const Grant*,const Offer* choice);
     Status (*GrabExact)(Id client,const Grant*,Side,const Ref*);
     Status (*SetGrip)(Id client,const Grant*,Side,Id hold,Id expectedRevision,const Pose*);
     Status (*Finish)(Id client,const Grant*,Stage,U reason);
@@ -139,7 +142,8 @@ struct HiggsPhysics {
     Status (*ProposePalm)(Id client,Id epoch,Side,Id expectedRevision,const PalmShape*,Id* ticket);
     Status (*AppliedPalm)(Id client,Id ticket,Id* revision,PalmShape*);
     Status (*WithdrawPalm)(Id client,Id ticket);
-    Status (*TrackThrown)(Id client,Id epoch,Id releaseSerial,const Ref*,Id* tracking);
+    Status (*CopyHeldParts)(Id epoch,Side,Id hold,Id gripRevision,Stamp*,Part*,U capacity,U* needed);
+    Status (*TrackThrown)(Id client,Id epoch,Id releaseSerial,const Ref* object,const Ref* actor,Id* tracking);
     Status (*EndThrownTracking)(Id client,Id epoch,Id tracking);
 };
 
@@ -152,10 +156,15 @@ struct Weapon {
     U base, channels;
     Pose grip;
 };
+struct Claim {
+    Id id, publicOwner, deadlineNs;
+    U channel, reason;
+};
 struct Pcvr {
     Table info;
     CopyBody CopyPlayerBody;
     Status (*CopyWeapon)(Id epoch,Side,Weapon*);
+    Status (*CopyClaims)(Id epoch,Side,Stamp*,Claim*,U capacity,U* needed);
     Status (*Open)(const char* provider,Id* client);
     Status (*Acquire)(Id client,const Weapon*,U channels,U maxMs,Id* claim);
     Status (*MoveGrip)(Id client,Id claim,const Weapon* expected,const Pose* requested);
