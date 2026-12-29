@@ -346,6 +346,9 @@ void Adapter::Connect() {
     ConnectHiggsRegionActions(higgs);
 #endif
     if (!higgs.HasFramePhase()) return;
+#if defined(BODY_SLOTS_PLAYER)
+    player::backend::bindHands(*higgs.PublicInterface());
+#endif
 #if !defined(BODY_SLOTS_STOCK_HIGGS)
     const auto query = higgs.Find<HIGGS_QueryHandInterfaceFn>("HIGGS_QueryHandInterface");
     HIGGS_HandInterface api{};

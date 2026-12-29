@@ -15,6 +15,7 @@
 #include "runtime_saved.h"
 #if defined(BODY_SLOTS_PLAYER)
 #include "player/service.h"
+#include "player/backend.h"
 #include "player/native_grip.h"
 #include "skse64/openvr_1_0_12.h"
 #include "validation.h"
@@ -226,6 +227,11 @@ void OnMessage(SKSEMessagingInterface::Message* message) noexcept {
         auto& state = State(); std::lock_guard<std::mutex> lock(state.mutex);
         if (!state.loaded || state.packagesLoaded) return;
         state.packagesLoaded = true;
+#if defined(BODY_SLOTS_PLAYER)
+        // A wildcard listener only covers plugins SKSEVR knows about at
+        // registration. All are now loaded, ahead of PCVR's second offer.
+        body_slots::player::backend::listenForClaims();
+#endif
         Log(state.packages, "VR Interaction Framework initialized (BodySlots compatibility identity)");
         const auto* api = BodySlots_QueryInterface(body_slots::kApiVersion, sizeof(body_slots::Api));
         if (!api) { Log(state.packages, "registry interface unavailable"); return; }

@@ -27,6 +27,7 @@ StockGrabIdentity potion{13, 51, 22};
 StockGrabIdentity dispensed{41, 61, 22};
 unsigned equipped[2]{}, selected{}, calls{}, requests{}, removals{}, stores{};
 bool native{}, worn{true}, consent{true}, active{true};
+unsigned blocked{}, lateClaim{};
 StockGrabDispatch receipt{StockGrabDispatch::Submitted};
 std::array<PlayerSlotState, kMaxPlayerSlots> output{};
 PlayerView view{sizeof(PlayerView), 1};
@@ -107,6 +108,10 @@ namespace body_slots::player::backend {
 bool connect() { return true; }
 bool active() { return fixture::active; }
 bool nativeAction(Id side) { return side == Left && fixture::native; }
+Id reservedHands() {
+    if (fixture::lateClaim && !--fixture::lateClaim) fixture::blocked=Left;
+    return fixture::blocked;
+}
 void pulse(Id,unsigned) {}
 void notice(const char*,std::string_view,Id) {}
 void log(std::string_view m) { std::fprintf(stderr,"%.*s\n",int(m.size()),m.data()); }
@@ -292,12 +297,20 @@ void serviceTests() {
     world(false); world(true);
     CHECK(calls==1 && !selected && !stores && view.latest.outcome==PlayerOutcome::Unconfirmed);
     consent=true;
+    // A different arm is busy. The exact held item and subsequent drop
+    // on this arm are still eligible for potion storage.
+    blocked=Right;
     world(false); world(true);
+    blocked=0;
     CHECK(calls==2 && selected==22 && stores==1 && !row("waist.left").assignment);
     selected=99;
     press(); fixture::exit();
     CHECK(view.latest.outcome==PlayerOutcome::Rejected && removals==0);
     selected=22;
+    blocked=Both;
+    press(); fixture::exit(); idle();
+    CHECK(removals==0 && requests==0);
+    blocked=0;
     idle(); idle();
     press(); fixture::exit();
     CHECK(view.latest.outcome==PlayerOutcome::Waiting && removals==1);
@@ -317,13 +330,46 @@ void serviceTests() {
     receipt=StockGrabDispatch::Submitted;
     idle();
     CHECK(view.latest.outcome==PlayerOutcome::ReleasedToWorld);
+    // A different mod takes the hand after the item is in the world but
+    // before a first physical grab can be sent. Do not submit or re-drop it.
+    idle(); idle(); press(); fixture::exit();
+    CHECK(view.latest.outcome==PlayerOutcome::Waiting && removals==3);
+    blocked=Left; fixture::exit();
+    CHECK(view.latest.outcome==PlayerOutcome::Unconfirmed && requests==3);
+    blocked=0; fixture::exit(); idle();
+    CHECK(removals==3 && requests==3);
     worn=false;
     idle(); idle();
     CHECK(!row("bag").available);
     CHECK(row("bag").presentation == PresentationState::None);
     equipped[0]=10;
+    const auto beforeClaim=view.latest.sequence;
+    blocked=Left;
+    press(); idle();
+    CHECK(equipped[0]==10 && view.latest.sequence==beforeClaim && row("waist.left").insideHands==Left);
+    blocked=0;
+    idle(); press();
+    blocked=Both;
+    idle();
+    CHECK(equipped[0]==10 && view.latest.sequence==beforeClaim);
+    blocked=0;
+    idle(); press();
+    lateClaim=2; // clear at sampling, claimed on the final dispatch check
+    idle();
+    CHECK(equipped[0]==10 && view.latest.sequence==beforeClaim);
+    blocked=Right; idle();
     press(); idle();
     CHECK(equipped[0]==0 && row("waist.left").assignment==10);
+    const auto stowed=view.latest.sequence;
+    blocked=Left;
+    press(); fixture::exit();
+    blocked=0;
+    fixture::exit(); idle(); idle();
+    CHECK(equipped[0]==0 && view.latest.sequence==stowed);
+    press(); blocked=Left;
+    fixture::exit(); blocked=0;
+    fixture::exit(); idle(); idle();
+    CHECK(equipped[0]==0 && view.latest.sequence==stowed);
     press();
     CHECK(std::any_of(runtime.begin(),runtime.end(),[](auto& r){ return r.contentIdentity==10 && MayDisplayPreview(r); }));
     CHECK(row("waist.left").presentation == PresentationState::Pending);

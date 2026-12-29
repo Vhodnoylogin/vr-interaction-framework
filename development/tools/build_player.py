@@ -16,6 +16,7 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cmake",type=Path,default=shutil.which("cmake") or "cmake")
     parser.add_argument("--generator",default="Visual Studio 18 2026")
+    parser.add_argument("--pcvr",type=Path,help="Build the optional hand-claim reader with the public Nexus 4.0.1 header")
     for name in ("output","skse","vrik","higgs","deps"):
         parser.add_argument("--"+name,type=Path,required=True)
     args=parser.parse_args()
@@ -38,6 +39,7 @@ def main():
         f"-DBODY_SLOTS_SKSE_SDK={args.skse.resolve()}",
         f"-DBODY_SLOTS_HIGGS_SDK={args.higgs.resolve()}",
         f"-DBODY_SLOTS_VRIK_SDK={args.vrik.resolve()}",
+        f"-DBODY_SLOTS_PCVR_SDK={args.pcvr.resolve(strict=True) if args.pcvr else ''}",
         f"-DBODY_SLOTS_JSON_INCLUDE={deps/'nlohmann_json-src/single_include'}",
         *(f"-DFETCHCONTENT_SOURCE_DIR_{name.upper()}={deps/(name+'-src')}"
           for name in ("fmt","spdlog","rapidcsv","commonlibsse")))

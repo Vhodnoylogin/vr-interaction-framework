@@ -275,7 +275,7 @@ void execute(Entry& entry, Intent intent, const RuntimeView& view, const Target&
 }
 // Never remove a second item. Only an explicit not-submitted receipt permits
 // another request for the SAME reference.
-void advance(std::span<const Target> targets, const RuntimeView& view, const StockGrabFrame& frame) {
+void advance(std::span<const Target> targets, const RuntimeView& view, const StockGrabFrame& frame, bool reserved) {
     auto& p = state().pending;
     const auto* target = findTarget(targets, p.instance);
     const auto& hand = frame.hands[p.side-1];
@@ -301,6 +301,7 @@ void advance(std::span<const Target> targets, const RuntimeView& view, const Sto
         p.submitted = receipt == StockGrabDispatch::Submitted;
         p.request = {};
     }
+    if (!p.submitted && reserved) return end(Result::Unconfirmed);
     if (!p.submitted && hand.canGrab && backend::ready(p.object, hand.position)) {
         StockGrabRequest request{sizeof(StockGrabRequest), p.side, p.object, 0, frame.epoch, frame.frame};
         if (grab().RequestConfiguredGrab(&request, p.armor) == Status::Ok) p.request = request;
@@ -393,10 +394,13 @@ void run() {
         }
     }
     std::span<const Target> targets(storage.data(), count);
-    bool reserved[2] = {backend::nativeAction(Left), backend::nativeAction(Right)};
+    const auto external = backend::reservedHands();
+    bool reserved[2] = {backend::nativeAction(Left) || (external & Left),
+                        backend::nativeAction(Right) || (external & Right)};
     if (data.pending.instance) {
+        const bool taken = reserved[data.pending.side-1];
         reserved[data.pending.side-1] = true;
-        advance(targets, view, frame);
+        advance(targets, view, frame, taken);
     }
     const auto now = std::chrono::duration<double>(Clock::now().time_since_epoch()).count();
     const auto gripTime = NativeGrip::now();
@@ -417,6 +421,7 @@ void run() {
         if (intent.instance && (!selected.instance || (intent.action == Action::StoreWorld && selected.action != Action::StoreWorld)))
             selected = intent;
     }
+    if (selected.instance && (backend::reservedHands() & selected.side)) selected = {};
     if (const auto* chosen = findTarget(targets, selected.instance)) {
         for (auto& entry : data.entries) if (entry.instance == selected.instance) {
             execute(entry, selected, view, *chosen, frame);

@@ -4,6 +4,9 @@
 #include <Windows.h>
 
 #include "higgs_stock_grab.h"
+#if defined(BODY_SLOTS_PLAYER)
+#include "player/backend.h"
+#endif
 #include "body_slots_runtime_api.h"
 #include "equipment_history.h"
 #include "higgsinterface001.h"
@@ -301,6 +304,11 @@ StockGrabAdapter::Dispatches StockGrabAdapter::SubmitGrabs(StockTrigger trigger)
         results[i] = {pending.object, StockGrabDispatch::NotSubmitted};
         const auto expected = pending.expectedTrigger;
         if (expected != StockTrigger::Unavailable && expected != trigger) continue;
+#if defined(BODY_SLOTS_PLAYER)
+        // The configured request crossed a frame boundary. Do not submit it
+        // to HIGGS if the hand was taken after the slot gesture.
+        if (expected != StockTrigger::Unavailable && (player::backend::reservedHands() & (1u<<i))) continue;
+#endif
         const bool triggerDown = control.triggerDown && expected != StockTrigger::Disabled;
         if (control.device != pending.device || !control.gripDown || triggerDown ||
             !api_->CanGrabObject(left) || CheckEquipment(pending.equipment, pending.equipmentObservation) != Status::Ok ||

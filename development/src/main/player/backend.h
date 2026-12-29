@@ -5,11 +5,16 @@
 #include <span>
 #include <vector>
 
+namespace HiggsPluginAPI { struct IHiggsInterface001; }
+
 namespace body_slots::player::backend {
 using Id = std::uint32_t;
 bool connect();
 bool active();
 bool nativeAction(Id side);
+void listenForClaims();
+void bindHands(HiggsPluginAPI::IHiggsInterface001& hands);
+Id reservedHands();
 void pulse(Id device, unsigned duration);
 void notice(const char* label, std::string_view action, Id base = 0);
 void log(std::string_view message);
