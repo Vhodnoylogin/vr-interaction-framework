@@ -31,7 +31,7 @@ int potions=-1;
 unsigned weaponCopies=1;
 unsigned equipped[2]{}, selected{}, calls{}, requests{}, removals{}, stores{};
 bool native{}, worn{true}, consent{true}, active{true};
-bool defaultBag{}, worldReady{true};
+bool defaultBag{}, worldReady{true}, leftHanded{};
 unsigned blocked{}, lateClaim{};
 StockGrabDispatch receipt{StockGrabDispatch::Submitted};
 std::array<PlayerSlotState, kMaxPlayerSlots> output{};
@@ -131,14 +131,14 @@ Id reservedHands() {
 void pulse(Id,unsigned) {}
 void notice(const char*,std::string_view,Id) {}
 void log(std::string_view m) { std::fprintf(stderr,"%.*s\n",int(m.size()),m.data()); }
-Id category(Id id) { return id == 22 ? Potion : (id == 10 || id == 11 || id==12) ? Weapon : 0u; }
+Id category(Id id) { return (id == 22 || id == 23) ? Potion : (id == 10 || id == 11 || id==12) ? Weapon : 0u; }
 bool usesBoth(Id id) { return id==12; }
 Id copies(Id id) {
     if (id==22) return fixture::potions<0 ? 1u : static_cast<Id>(fixture::potions);
     return id ? fixture::weaponCopies : 0;
 }
 Id equipped(Id side) { return fixture::equipped[side-1]; }
-bool offhand(Id side) { return side == Left; }
+bool offhand(Id side) { return side == (fixture::leftHanded ? Right : Left); }
 std::vector<PlayerStock> choices(Id mask) {
     CHECK(mask==Potion);
     return {{22,Potion,1}};
@@ -461,6 +461,13 @@ void overlapTests() {
     overlap(true,potion); overlap(false,{},potion);
     CHECK(view.latest.instance==row("bag").instance && stores==before+1);
     CHECK(row("waist.right").assignment==10);
+    // Both masks admit potions, but this effect fails the bag's own filter.
+    // A veto must not turn into a pickup through the second overlapping zone.
+    const auto priorPickups=calls;
+    const StockGrabIdentity wrongEffect{15,53,23};
+    overlap(true,wrongEffect); overlap(false,{},wrongEffect);
+    CHECK(view.latest.outcome==PlayerOutcome::Rejected && view.latest.instance==row("bag").instance);
+    CHECK(calls==priorPickups && stores==before+1 && selected==22 && row("waist.right").assignment==10);
     // A pull or an edit is still aimed at the original high priority slot.
     equipped[1]=11; overlap(true);
     rest(); frame.hands[1].gripDown=1; push();
@@ -535,6 +542,22 @@ void handoffTests() {
     push();
     CHECK(receipts().hands[0].heldBy==Left && view.latest.outcome==PlayerOutcome::Confirmed);
     CHECK(removals==before+8 && requests==sent+6);
+    // A changed controller mapping invalidates the pending operation even
+    // when a later observation would otherwise match the original reference.
+    const auto switchOperation=startDraw();
+    leftHanded=true; fixture::exit();
+    const auto switched=receipts().hands[0];
+    CHECK(switched.operation==switchOperation && switched.reason==PlayerReason::Interrupted);
+    CHECK(switched.event.action==PlayerAction::Cancel && switched.event.outcome==PlayerOutcome::Unconfirmed);
+    otherGrab(true);
+    CHECK(receipts().hands[0].event.sequence==switched.event.sequence && !receipts().hands[0].heldBy);
+    leftHanded=false;
+    const auto lostPose=startDraw();
+    rest(); frame.hands[0].poseValid=0; push();
+    const auto lost=receipts().hands[0];
+    CHECK(lost.operation==lostPose && lost.event.outcome==PlayerOutcome::Unconfirmed);
+    CHECK(lost.reason==PlayerReason::StaleEvidence && !lost.heldBy);
+    CHECK(removals==before+10 && requests==sent+6);
     worn=false;
 }
 namespace fixture {
@@ -557,6 +580,20 @@ void twoHandTests() {
     CHECK(both.hands[0].event.frame==view.frame && both.hands[1].event.frame==view.frame);
     CHECK(both.hands[0].event.outcome==PlayerOutcome::Confirmed && both.hands[1].event.outcome==PlayerOutcome::Confirmed);
     CHECK(both.hands[0].operation!=both.hands[1].operation);
+    // A device can report one grip edge a frame later than its counterpart.
+    // Neither order may swallow the second gesture.
+    for(unsigned first:{Left,Right}) {
+        equipped[0]=10; equipped[1]=11;
+        pairFrame(Both);
+        pairFrame(first);
+        CHECK(equipped[first-1] && !equipped[2-first]);
+        const auto earlier=receipts().hands[2-first];
+        pairFrame(0);
+        const auto later=receipts().hands[first-1];
+        CHECK(!equipped[0] && !equipped[1]);
+        CHECK(earlier.event.outcome==PlayerOutcome::Confirmed && later.event.outcome==PlayerOutcome::Confirmed);
+        CHECK(earlier.event.frame+1==later.event.frame && earlier.operation!=later.operation);
+    }
     pairFrame(Both); pairFrame(Both,-30,30);
     CHECK(equipped[0]==10 && equipped[1]==11);
     pairFrame(0); pairFrame(Both); lateClaim=2; pairFrame(0);
