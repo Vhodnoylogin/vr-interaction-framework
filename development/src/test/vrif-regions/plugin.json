@@ -1,0 +1,21 @@
+{
+  "id": "vrif.region-test",
+  "name": "VRIFRegionProbe",
+  "version": "1.0.0",
+  "provider": "vrif_regions",
+  "author": "Vhodnoylogin",
+  "editions": ["vr"],
+  "scope": "actor",
+  "requires": ["bodyslots.dll", "higgs_vr.dll"],
+  "resultTypes": {
+    "finished": "boolean",
+    "passed": "boolean",
+    "failure": "string",
+    "initialReady": "integer",
+    "remainingReady": "integer",
+    "idleStale": "integer",
+    "freshInside": "integer",
+    "allStale": "integer",
+    "released": "boolean"
+  }
+}
