@@ -1,7 +1,7 @@
 {
   "id": "vrif.player-slots",
   "name": "VRIFSlotObserver",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "provider": "vrif_player_slots",
   "author": "Vhodnoylogin",
   "editions": ["vr"],
@@ -17,6 +17,9 @@
     "equipment.left": "integer",
     "equipment.right": "integer",
     "eventSequence": "integer",
+    "receiptsCoherent": "boolean",
+    "receipts.left.outcome": "integer",
+    "receipts.right.outcome": "integer",
     "grabStatus": "integer",
     "sourceEquipment.left": "integer",
     "sourceEquipment.right": "integer",

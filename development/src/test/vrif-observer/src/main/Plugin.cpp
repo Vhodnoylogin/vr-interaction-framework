@@ -100,6 +100,23 @@ void inspectScene(Json& out) {
         }
     }
 }
+void inspectReceipts(Json& out, const PlayerView& frame) {
+    auto copy = FindPlayerReceipts();
+    PlayerReceipts receipts{sizeof(PlayerReceipts),kPlayerReceiptsVersion};
+    const bool coherent = copy && copy(&receipts)==Status::Ok && receipts.generation==frame.generation &&
+                          receipts.epoch==frame.epoch && receipts.frame==frame.frame;
+    out["receiptsCoherent"]=coherent;
+    if (!coherent) return;
+    for (unsigned i=0;i<2;++i) {
+        const auto& r=receipts.hands[i];
+        const auto& e=r.event;
+        out["receipts"][i ? "right" : "left"]={
+            {"sequence",e.sequence},{"operation",r.operation},{"action",static_cast<Id>(e.action)},
+            {"outcome",static_cast<Id>(e.outcome)},{"reason",static_cast<Id>(r.reason)},{"heldBy",r.heldBy},
+            {"physicalHand",e.physicalHand},{"instance",e.instance},{"base",e.base},{"reference",e.reference},
+            {"handle",r.referenceHandle},{"frame",e.frame},{"epoch",e.epoch},{"generation",e.generation}};
+    }
+}
 struct VRIFObserver {
     static const char* Read(Json& out, const ActorView& view) {
         if (view.actor.GetFormID() != 0x14) return "player_required";
@@ -114,6 +131,7 @@ struct VRIFObserver {
         out["vrifFrame"] = current.frame;
         out["vrifGeneration"] = current.generation;
         out["eventSequence"] = current.latest.sequence;
+        inspectReceipts(out,current);
         auto& e = current.latest;
         out["lastAction"] = {{"action",static_cast<Id>(e.action)},{"outcome",static_cast<Id>(e.outcome)},
             {"physicalHand",e.physicalHand},{"instance",e.instance},{"base",e.base},{"reference",e.reference},

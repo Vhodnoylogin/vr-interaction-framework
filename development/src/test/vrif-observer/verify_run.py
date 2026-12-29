@@ -80,6 +80,44 @@ def samples(run,left_handed=False):
     return seen
 
 
+def verify_receipts(data):
+    """Check both hand histories against the original v1 event on each sampled frame."""
+    seen = {}
+    for name, sample in data.items():
+        require(sample.get("receiptsCoherent") is True, name+" incoherent receipts")
+        current = sample["receipts"]
+        require(set(current)=={"left","right"}, name+" missing hand")
+        numbers = set()
+        for side, hand in enumerate(("left","right"),1):
+            r=current[hand]
+            seq,op=r["sequence"],r["operation"]
+            if not seq:
+                require(not any(r.values()),name+" partial empty receipt")
+                continue
+            require(seq not in numbers and 0<op<=seq and r["physicalHand"]==side and
+                    r["generation"]==sample["vrifGeneration"] and r["instance"] and r["epoch"],
+                    name+" invalid hand identity")
+            numbers.add(seq)
+            require(r["action"] in (8,9) if op<seq else r["action"] not in (8,9),name+" operation correlation")
+            previous=seen.setdefault(seq,r)
+            require(r==previous,name+" changed receipt")
+            if op in seen:
+                start=seen[op]
+                require(all(start[k]==r[k] for k in ("physicalHand","base","handle","reference","instance","generation")),
+                        name+" changed object or hand")
+            if r["action"]==8 and r["outcome"]==2:
+                require(r["heldBy"]==side and r["handle"] and r["reference"] and r["base"],
+                        name+" missing catch identity")
+            if r["heldBy"] and r["heldBy"]!=side:
+                require(r["action"]==8 and r["outcome"]==6 and r["reason"]==3 and r["heldBy"]==3-side,
+                        name+" incorrect cross-hand disposition")
+        latest=sample["eventSequence"]
+        require(max(numbers,default=0)==latest,name+" missing latest event")
+        if latest:
+            require(all(seen[latest][k]==v for k,v in sample["lastAction"].items()),name+" v1 mismatch")
+    print("coherent per-hand receipts",len(data),"samples",len(seen),"distinct observed events")
+
+
 def slot(data, key, provider="vrif.player"):
     return next(s for s in data["slots"] if s["provider"] == provider and s["id"] == key)
 
@@ -1264,6 +1302,7 @@ def main():
     parser.add_argument("--input", action="store_true", help="require stationary actor and check any outside press")
     parser.add_argument("--checkpoint",action="store_true",help="check saved bindings in the disposable SKSE file")
     parser.add_argument("--preserve-settings", action="store_true", help="compare the staged JSON before restoration")
+    parser.add_argument("--receipts", action="store_true", help="require coherent per-hand evidence from observer 1.2")
     parser.add_argument("--managed-result",type=Path,help="outer run --json receipt, including queue closure")
     parser.add_argument("--suite", choices=["core", "full"], help="check public Nexus DLLs and expected SKSE modules")
     parser.add_argument("--release", type=Path, help="directory of the packaged ZIPs and SHA256SUMS.txt")
@@ -1278,6 +1317,8 @@ def main():
         verify_managed(args.run,args.managed_result)
     data = samples(args.run,args.left_handed)
     require(data, "no valid VRIF observations")
+    if args.receipts:
+        verify_receipts(data)
     if args.suite:
         verify_suite(args.run, data["Initial player"], args.suite)
         verify_registrations(data,args.suite)

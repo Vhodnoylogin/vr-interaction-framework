@@ -13,6 +13,7 @@ import zipfile
 
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 from make_scenario import build, expect_suite
+from verify_run import verify_receipts
 from verify_run import independent_potion, check_layout, editor_geometry, verify_models, pair_stock, restored_sample, verify_release
 from verify_run import skse_records, check_saved_slots, verify_checkpoint
 from verify_run import verify_settings, verify_native_slots, draw_intervals, verify_registrations, verify_pelvis, verify_belt_motion, verify_managed, verify_draw_gestures
@@ -61,6 +62,25 @@ def streams(cycle, side):
 
 
 class Evidence(unittest.TestCase):
+    def test_both_hands_and_operation_receipts(self):
+        left=dict(physicalHand=1,base=22,instance=1,handle=41,reference=61,sequence=3,operation=3,
+                  generation=1,epoch=1,action=4,outcome=4,heldBy=0,reason=0)
+        right=dict(left,physicalHand=2,instance=2,sequence=4,operation=4,handle=0,reference=0,
+                   base=10,action=3,outcome=2)
+        caught=dict(left,sequence=5,action=8,outcome=2,heldBy=1)
+        def frame(first,latest):
+            return dict(receiptsCoherent=True,vrifGeneration=1,eventSequence=latest["sequence"],
+                        receipts=dict(left=first,right=right),lastAction=dict(base=latest["base"],action=latest["action"]))
+        data=dict(wait=frame(left,right),done=frame(caught,caught))
+        verify_receipts(data)
+        for field,value in (("handle",42),("physicalHand",2),("heldBy",2),("operation",5),("sequence",4)):
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                verify_receipts(dict(data,done=frame(dict(caught,**{field:value}),caught)))
+        with self.assertRaises(ValueError):
+            verify_receipts(dict(data,done=dict(data["done"],receiptsCoherent=False)))
+        with self.assertRaises(ValueError):
+            verify_receipts(dict(data,done=dict(data["done"],lastAction=dict(action=4))))
+
     def test_bag_recipe(self):
         recipe=dict(output=0xA000803,quantity=1,workbench=0x7866A,slotMask=1<<30,conditions=False,
                     required=2,ingredients=[dict(id=0xDB5D2,quantity=1),dict(id=0x800E4,quantity=1)])

@@ -22,6 +22,8 @@ The reference profiles copied only the baseline INI and load-order files into an
 
 ## Run and evaluate
 
+Observer 1.2 adds `--receipts` to the verification workflow. It requires both hand receipts to match the sampled generation, epoch and frame. A changed reference or hand within one operation, mixed samples and a disagreement with Player v1 fail verification. The per-hand rows are historical and can miss intermediate events. Keep the independent HIGGS checks for the actual physical hold and inventory.
+
 ```text
 Autotest.cmd --config CONFIG.json config-check --scenario CHECK.json
 Autotest.cmd --config CONFIG.json run --json --requester VRIF --profile OWN_TEST_PROFILE --scenario CHECK.json --launch-attempts 1 > MANAGED.json
