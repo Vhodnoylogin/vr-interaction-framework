@@ -199,6 +199,18 @@ void record(const StockGrabFrame& frame, const Intent& intent, Result outcome) {
                    intent.object.baseFormId, intent.object.referenceFormId, intent.action, outcome};
 }
 bool equippedCategory(Id bit) { return bit == Weapon || bit == Shield || bit == Torch; }
+InputItem inputItem(const StockGrabFrame& frame, Id side, const PlayerEquipment& adapter) {
+    const auto& hand=frame.hands[side-1];
+    const auto& before=frame.before[side-1];
+    if (hand.holding || before.holding) {
+        const auto base=(hand.holding ? hand.held : before.held).baseFormId;
+        return {0,base,base ? backend::category(base) : 0};
+    }
+    if (!hand.gripDown || before.gripDown) return {};
+    const auto raw=backend::equipped(side);
+    const auto base=raw && adapter.Original ? adapter.Original(adapter.context,raw) : raw;
+    return {raw,base,base ? backend::category(base) : 0};
+}
 void execute(Entry& entry, Intent intent, const RuntimeView& view, const Target& target, const StockGrabFrame& frame) {
     auto& data = state();
     const auto& s = entry.slot;
@@ -238,9 +250,10 @@ void execute(Entry& entry, Intent intent, const RuntimeView& view, const Target&
     }
     const auto current = backend::equipped(intent.side);
     if (intent.action == Action::Stow) {
+        if (current!=intent.equipped) return reject();
         if (!current) return finish(Result::Ready, entry.assigned ? "назначено" : "слот");
         const auto base = adapter.Original ? adapter.Original(adapter.context, current) : current;
-        intent.object.baseFormId = base;
+        if (base!=intent.object.baseFormId) return reject();
         if (!acceptable(base) || !equippedCategory(backend::category(base)) || !backend::owned(base)) return reject();
         if (!backend::stow(intent.side, current)) return finish(Result::Unconfirmed, "оружие осталось в руке");
         return assign(base);
@@ -408,7 +421,8 @@ void run() {
     for (Id side : {Left, Right}) {
         auto& gesture = data.gestures[side-1];
         auto prior = gesture.near();
-        const auto intent = gesture.sample(frame, side, targets, now, view.viewRevision, reserved[side-1]);
+        const auto item=reserved[side-1] ? InputItem{} : inputItem(frame,side,data.adapter);
+        const auto intent = gesture.sample(frame, side, targets, now, view.viewRevision, reserved[side-1],item);
         const auto& h = frame.hands[side-1];
         const auto& old = frame.before[side-1];
         const bool idle = gesture.near() && h.poseValid && !h.holding && !old.holding && !old.gripDown;

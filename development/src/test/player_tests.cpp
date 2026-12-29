@@ -27,6 +27,7 @@ StockGrabIdentity potion{13, 51, 22};
 StockGrabIdentity dispensed{41, 61, 22};
 unsigned equipped[2]{}, selected{}, calls{}, requests{}, removals{}, stores{};
 bool native{}, worn{true}, consent{true}, active{true};
+bool defaultBag{};
 unsigned blocked{}, lateClaim{};
 StockGrabDispatch receipt{StockGrabDispatch::Submitted};
 std::array<PlayerSlotState, kMaxPlayerSlots> output{};
@@ -67,6 +68,11 @@ void push(bool inspect=true) {
         a.valid = !runtime[i].binding.requiredEquipmentFormId || worn;
         a.anchorGeneration = 1;
         a.world.rotation[0] = a.world.rotation[4] = a.world.rotation[8] = a.world.scale = 1;
+        // Normally position the bag over the left belt. For the stock
+        // overlap case use the same pelvis transform for belt and BP2.
+        if (!defaultBag && runtime[i].binding.requiredEquipmentFormId) {
+            a.world.position[0]=-31; a.world.position[1]=14; a.world.position[2]=4;
+        }
         if (!std::strcmp(runtime[i].configured.instance.effective.anchor, "NPC Spine2 [Spn2]")) a.world.position[2] = 40;
     }
     f.anchors = anchors.data(); f.anchorCount = snapshot.count;
@@ -115,7 +121,7 @@ Id reservedHands() {
 void pulse(Id,unsigned) {}
 void notice(const char*,std::string_view,Id) {}
 void log(std::string_view m) { std::fprintf(stderr,"%.*s\n",int(m.size()),m.data()); }
-Id category(Id id) { return id == 22 ? Potion : id == 10 ? Weapon : 0u; }
+Id category(Id id) { return id == 22 ? Potion : (id == 10 || id == 11) ? Weapon : 0u; }
 Id equipped(Id side) { return fixture::equipped[side-1]; }
 bool offhand(Id side) { return side == Left; }
 bool owned(Id id) { return id != 0; }
@@ -129,7 +135,10 @@ void stock(std::span<Preview> items) {
         std::strcpy(item.model, "Weapons/test.nif");
     }
 }
-bool take(const StockGrabIdentity& obj,const float*) { fixture::calls++; return fixture::consent && obj == fixture::potion; }
+bool take(const StockGrabIdentity& obj,const float*) {
+    fixture::calls++;
+    return fixture::consent && (obj==fixture::potion || obj==StockGrabIdentity{14,52,10});
+}
 bool stow(Id side,Id id) { if (equipped(side)!=id) return false; fixture::equipped[side-1]=0; return true; }
 bool equip(Id side,Id id) { fixture::equipped[side-1]=id; return true; }
 StockGrabIdentity drop(Id,const float*) { fixture::removals++; return fixture::dispensed; }
@@ -255,7 +264,7 @@ void serviceTests() {
     CHECK(api->RegisterEquipment(nullptr)==Status::InvalidArgument);
     CHECK(api->CopyState(nullptr,0,&view)==Status::Unavailable);
     CHECK(BodySlots_QueryInterface(1,sizeof(Api))->RegisterObserver(&reader)==Status::Ok);
-    PlayerSlot pouch=ParseSettings(R"({"version":1,"slots":[{"id":"bag","position":[-13,14,0],"anchor":"NPC Pelvis [Pelv]","radius":8,"accepts":["potion"]}]})").slots.at(0);
+    PlayerSlot pouch=ParseSettings(R"({"version":1,"slots":[{"id":"bag","position":[18,0,-20],"regionCenter":[0,0,16],"anchor":"NPC Pelvis [Pelv]","radius":9,"accepts":["potion"]}]})").slots.at(0);
     pouch.requiredArmor=7;
     pouch.priority=10;
     pouch.Accept=[](void*,unsigned form){return form==22;};
@@ -397,6 +406,48 @@ void serviceTests() {
     tick(); idle(); idle();
     CHECK(row("waist.left").assignment==10 && row("waist.left").available);
 }
+namespace fixture {
+void overlap(bool pressed, const StockGrabIdentity& held={}, const StockGrabIdentity& released={}) {
+    rest();
+    auto& h=frame.hands[1];
+    h.position[0]=15.5f; h.position[1]=7; h.position[2]=-2;
+    h.gripDown=pressed;
+    if (held.referenceHandle) {h.holding=1; h.held=held;}
+    if (released.referenceHandle) {
+        frame.events[0]={StockGrabEventKind::Dropped,Right,released};
+        frame.eventCount=1;
+    }
+    push();
+}
+}
+void overlapTests() {
+    using namespace fixture;
+    defaultBag=true; worn=true; blocked=0;
+    equipped[0]=0; equipped[1]=11; selected=22;
+    overlap(false); overlap(false);
+    CHECK(row("bag").insideHands==Right && row("waist.right").insideHands==Right);
+    const auto before=stores;
+    overlap(true); overlap(false);
+    CHECK(equipped[1]==0 && row("waist.right").assignment==11);
+    CHECK(view.latest.instance==row("waist.right").instance && view.latest.outcome==PlayerOutcome::Confirmed);
+    CHECK(selected==22 && stores==before);
+    // Item changed after press. Never stow the replacement into the armed slot.
+    equipped[1]=11; overlap(true); equipped[1]=10; overlap(false);
+    CHECK(equipped[1]==10 && row("waist.right").assignment==11);
+    equipped[1]=0;
+    const StockGrabIdentity sword{14,52,10};
+    overlap(true,sword); overlap(false,{},sword);
+    CHECK(row("waist.right").assignment==10 && stores==before);
+    overlap(true,potion); overlap(false,{},potion);
+    CHECK(view.latest.instance==row("bag").instance && stores==before+1);
+    CHECK(row("waist.right").assignment==10);
+    // A pull or an edit is still aimed at the original high priority slot.
+    equipped[1]=11; overlap(true);
+    rest(); frame.hands[1].gripDown=1; push();
+    CHECK(view.latest.instance==row("bag").instance && view.latest.outcome==PlayerOutcome::Waiting);
+    CHECK(equipped[1]==11);
+    idle(); idle(); worn=false; defaultBag=false;
+}
 void withdrawalTests() {
     int locked{}, bottle{}, spare{};
     Withdrawal<int> none(0);
@@ -460,7 +511,7 @@ int main(int argc, char** argv) {
             std::printf("PASS %zu player definitions\n",settings.slots.size());
             return 0;
         }
-        configTests(); gestureTests(); controllerTests(); serviceDiscoveryTests(); serviceTests(); withdrawalTests(); offsetRegionTests();
+        configTests(); gestureTests(); controllerTests(); serviceDiscoveryTests(); serviceTests(); overlapTests(); withdrawalTests(); offsetRegionTests();
         std::printf("PASS %d checks covering player slots, real runtime, captured input and offset regions\n",checks);
         return 0;
     } catch (const std::exception& error) { std::fprintf(stderr,"FAIL %s\n",error.what()); return 1; }

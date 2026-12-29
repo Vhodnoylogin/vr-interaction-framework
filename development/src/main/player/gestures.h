@@ -19,6 +19,10 @@ struct Intent {
     std::uint32_t side{};
     std::uint64_t instance{};
     StockGrabIdentity object{};
+    std::uint32_t equipped{}; // exact equipment form at the start of a tap
+};
+struct InputItem {
+    std::uint32_t equipped{}, base{}, category{};
 };
 inline bool matches(const StockGrabFrame& frame, std::uint32_t hand, StockGrabEventKind kind,
                     StockGrabIdentity object) noexcept {
@@ -38,12 +42,14 @@ inline bool before(const PlayerSlot& a, const PlayerSlot& b) {
     const int order = std::strcmp(a.definition.provider, b.definition.provider);
     return order ? order < 0 : std::strcmp(a.definition.key, b.definition.key) < 0;
 }
-inline const Target* winner(std::span<const Target> targets, unsigned side, const float* hand) noexcept {
+inline const Target* winner(std::span<const Target> targets, unsigned side, const float* hand,
+                            unsigned category=0) noexcept {
     const Target* best{};
     float bestD{};
     for (auto& t : targets) {
         const auto& row = *t.row;
         if (row.availability || !(row.insideHands & side) || !(row.configured.instance.effective.handMask & side)) continue;
+        if (category && !(row.configured.instance.effective.contentMask & category)) continue;
         const float d = distance2(hand, row.regionCenter);
         if (!std::isfinite(d)) continue;
         if (!best || t.slot->priority > best->slot->priority ||
@@ -57,6 +63,14 @@ inline const Target* winner(std::span<const Target> targets, unsigned side, cons
 inline const Target* findTarget(std::span<const Target> targets, std::uint64_t id) noexcept {
     for (auto& t : targets) if (id && t.id() == id && !t.row->availability) return &t;
     return nullptr;
+}
+// Preserve rejection feedback if no overlapping slot accepts that category.
+// A consumer veto on the selected slot never routes to a different slot.
+inline const Target* storageTarget(std::span<const Target> slots, unsigned side, const float* hand,
+                                   const Target* first, unsigned category) noexcept {
+    if (first && category && !(first->row->configured.instance.effective.contentMask & category))
+        if (auto* compatible=winner(slots,side,hand,category)) return compatible;
+    return first;
 }
 // Convert the displacement of the access center from world back into anchor
 // coordinates. The current slot rotation and local center remain unchanged.
@@ -79,6 +93,10 @@ class Gesture {
     double time_{}, start_{};
     unsigned device_{}, dropFrames_{};
     StockGrabIdentity drop_{};
+    struct Tap {
+        std::uint64_t id{}, body{}, anchor{};
+        InputItem item;
+    } tap_{};
     bool moving_{};
 public:
     std::uint64_t near() const noexcept { return near_; }
@@ -86,7 +104,7 @@ public:
     void reset() noexcept { *this = {}; }
 
     Intent sample(const StockGrabFrame& frame, unsigned side, std::span<const Target> slots,
-                  double now, std::uint64_t viewRevision, bool busy) noexcept {
+                  double now, std::uint64_t viewRevision, bool busy, InputItem item={}) noexcept {
         if (side != Left && side != Right) return {};
         const auto& h = frame.hands[side-1];
         const auto& old = frame.before[side-1];
@@ -99,6 +117,8 @@ public:
             device_ == h.device && old.device == h.device && old.poseValid && now >= time_ &&
             now-time_ < 0.25 && viewRevision == revision_;
         auto* candidate = winner(slots, side, h.position);
+        if (h.holding || old.holding)
+            candidate=storageTarget(slots,side,h.position,candidate,item.category);
         const auto id = candidate ? candidate->id() : 0;
         const bool same = candidate && id == near_ && candidate->row->bodyGeneration == body_ &&
             candidate->row->anchorGeneration == anchor_;
@@ -145,6 +165,10 @@ public:
         }
         if (!armed_ && down && id) {
             armed_ = id;
+            // A short tap stores equipment, but pulling or editing addresses
+            // the original zone. Resolve both targets once, before the gesture.
+            const auto* stow=storageTarget(slots,side,h.position,candidate,item.category);
+            tap_={stow->id(),stow->row->bodyGeneration,stow->row->anchorGeneration,item};
             start_ = now;
             moving_ = false;
             return {};
@@ -165,7 +189,13 @@ public:
                 moving_ = false;
                 return {inside && now-start_ >= 3.0 ? PlayerAction::Clear : PlayerAction::Move, side, active};
             }
-            if (inside && now-start_ <= 0.65) return {PlayerAction::Stow, side, active};
+            if (now-start_ <= 0.65) {
+                const auto* stow=findTarget(slots,tap_.id);
+                if (stow && (stow->row->insideHands & side) &&
+                    (stow->row->configured.instance.effective.handMask & side) &&
+                    stow->row->bodyGeneration==tap_.body && stow->row->anchorGeneration==tap_.anchor)
+                    return {PlayerAction::Stow,side,tap_.id,{0,0,tap_.item.base},tap_.item.equipped};
+            }
         } else if (!moving_) {
             if (!inside) {
                 armed_ = 0;
