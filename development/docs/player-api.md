@@ -20,6 +20,23 @@ void observe() {
 }
 ```
 
+## Hand results
+
+The optional `BodySlots_CopyPlayerReceipts` export keeps the 32-byte v1 service table unchanged. Resolve it once with `FindPlayerReceipts()`. A missing export leaves only `PlayerView::latest` available. Each copy is atomic. To correlate two API calls compare generation, epoch and frame before combining them.
+
+```cpp
+using namespace body_slots;
+PlayerReceipts snapshot{sizeof(PlayerReceipts), kPlayerReceiptsVersion};
+if (auto copy = FindPlayerReceipts(); copy && copy(&snapshot) == Status::Ok) {
+    for (const auto& r : snapshot.hands) {
+        if (!r.operation) continue;
+        // Cache r.event.sequence per physical hand. A sequence can skip.
+    }
+}
+```
+
+Each hand retains one latest result per save generation. Operation IDs are process-local. A withdrawal starts with `Draw/Waiting` after a verified debit. Its final result shares the operation ID and reference handle. Only a matching HIGGS event and current identity can set `heldBy`. A catch by the other hand reports `OtherHand` and leaves the initiating hand's v1 attempt unconfirmed. A timeout or interrupted input provides no world location. A release before submission requires a nearby live world reference and clear hands to return `ReleasedToWorld`. Interrupted waits produce `Cancel/Unconfirmed` with event frame zero, visible upon resuming in the same save. Resetting the save clears the evidence. Never infer current occupancy from a historical event or retry a debit on a missing event.
+
 ## Ownership
 
 FindPlayerService checks the v1 size, version and all three required methods. A complete table can still return Status::Unavailable from CopyState until a world frame exists. Check the result of each call.

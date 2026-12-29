@@ -23,6 +23,7 @@ namespace body_slots::player {
 namespace {
 using Action = PlayerAction;
 using Result = PlayerOutcome;
+using Reason = PlayerReason;
 using Id = std::uint32_t;
 using Handle = std::uint64_t;
 using Clock = std::chrono::steady_clock;
@@ -42,10 +43,12 @@ struct Pending {
     Id side{}, device{}, armor{};
     StockGrabIdentity object{};
     StockGrabRequest request{};
+    Handle operation{};
     bool submitted{};
 };
 struct Snapshot {
     PlayerView header{sizeof(PlayerView), kPlayerApiVersion};
+    PlayerReceipts receipts{sizeof(PlayerReceipts), kPlayerReceiptsVersion};
     std::array<PlayerSlotState, kMaxPlayerSlots> rows{};
 };
 struct State {
@@ -55,14 +58,24 @@ struct State {
     PlayerEquipment adapter{};
     Handle generation{}, reader{}, customizer{}, sequence{};
     PlayerEvent latest{};
+    std::array<PlayerReceipt,2> last{};
     Clock::time_point refresh{};
     std::array<Gesture, 2> gestures{};
     std::array<RuntimeRecord, kMaxInstances> records{};
     Pending pending{};
     bool started{}, closed{}, leftHanded{};
+    void record(Handle epoch, Handle frame, const Intent& intent, Result result, Reason reason=Reason::None,
+                Handle operation=0, Id heldBy=0) {
+        latest = {++sequence, generation, epoch, frame, intent.instance, intent.side,
+                  intent.object.baseFormId, intent.object.referenceFormId, intent.action, result};
+        last[intent.side-1] = {latest, operation ? operation : sequence, intent.object.referenceHandle, heldBy, reason};
+    }
     void cancel() {
         gestures = {};
         for (auto& grip : nativeGrip) grip.reset();
+        if (pending.instance)
+            record(pending.epoch, 0, {Action::Cancel,pending.side,pending.instance,pending.object},
+                   Result::Unconfirmed, Reason::Interrupted, pending.operation);
         pending = {};
         refresh = {};
     }
@@ -70,6 +83,7 @@ struct State {
         cancel();
         std::lock_guard guard(publication);
         published.header = {sizeof(PlayerView), kPlayerApiVersion};
+        published.receipts = {sizeof(PlayerReceipts), kPlayerReceiptsVersion};
     }
 };
 State& state() { static State data; return data; }
@@ -193,11 +207,6 @@ bool edit(const RuntimeView& view, const RuntimeRecord& row, const float* hand, 
     committed.instance.structSize = sizeof(InstanceRecord);
     return editor().ApplyCustomization(data.customizer, &spec, view.saveGeneration, view.viewRevision, &committed) == Status::Ok;
 }
-void record(const StockGrabFrame& frame, const Intent& intent, Result outcome) {
-    auto& data = state();
-    data.latest = {++data.sequence, data.generation, frame.epoch, frame.frame, intent.instance, intent.side,
-                   intent.object.baseFormId, intent.object.referenceFormId, intent.action, outcome};
-}
 bool equippedCategory(Id bit) { return bit == Weapon || bit == Shield || bit == Torch; }
 InputItem inputItem(const StockGrabFrame& frame, Id side, const PlayerEquipment& adapter) {
     const auto& hand=frame.hands[side-1];
@@ -217,8 +226,8 @@ void execute(Entry& entry, Intent intent, const RuntimeView& view, const Target&
     const auto& adapter = data.adapter;
     const auto& hand = frame.hands[intent.side-1];
     const auto& d = target.row->configured.instance.effective;
-    auto finish = [&](Result status, const char* text) {
-        record(frame, intent, status);
+    auto finish = [&](Result status, const char* text, Reason reason=Reason::None) {
+        data.record(frame.epoch,frame.frame,intent,status,reason);
         backend::pulse(hand.device, status == Result::Confirmed ? 1500 : 500);
         if (text) backend::notice(s.label, text, intent.object.baseFormId);
     };
@@ -267,7 +276,7 @@ void execute(Entry& entry, Intent intent, const RuntimeView& view, const Target&
             return reject();
     }
     intent.object.baseFormId = base;
-    if (!base || !backend::owned(base)) return finish(Result::Rejected, "нет предмета в инвентаре");
+    if (!base || !backend::owned(base)) return finish(Result::Rejected, "нет предмета в инвентаре",Reason::StockUnavailable);
     if (!acceptable(base)) return reject();
     const auto category = backend::category(base);
     if (equippedCategory(category)) {
@@ -284,7 +293,8 @@ void execute(Entry& entry, Intent intent, const RuntimeView& view, const Target&
     }
     data.pending = {intent.instance, frame.epoch, frame.frame, target.row->anchorGeneration, target.row->bodyGeneration,
                     view.viewRevision, intent.side, hand.device, s.requiredArmor, intent.object};
-    record(frame, intent, Result::Waiting);
+    data.record(frame.epoch,frame.frame,intent,Result::Waiting);
+    data.pending.operation=data.sequence;
 }
 // Never remove a second item. Only an explicit not-submitted receipt permits
 // another request for the SAME reference.
@@ -292,29 +302,48 @@ void advance(std::span<const Target> targets, const RuntimeView& view, const Sto
     auto& p = state().pending;
     const auto* target = findTarget(targets, p.instance);
     const auto& hand = frame.hands[p.side-1];
-    auto end = [&](Result result) {
-        record(frame, {Action::Grab, p.side, p.instance, p.object}, result);
-        if (target) backend::notice(target->slot->label, result == Result::Confirmed ?
-            "в руке" : "захват не подтверждён, проверьте предмет рядом", p.object.baseFormId);
+    auto end = [&](Result result, Reason reason=Reason::None, Id heldBy=0) {
+        state().record(p.epoch, p.epoch==frame.epoch ? frame.frame : 0,
+                       {Action::Grab,p.side,p.instance,p.object},result,reason,p.operation,heldBy);
+        if (target) backend::notice(target->slot->label, result == Result::Confirmed ? "в руке" :
+            reason == Reason::OtherHand ? "в другой руке" :
+            result == Result::ReleasedToWorld ? "предмет рядом" : "захват не подтверждён",p.object.baseFormId);
         p = {};
     };
     if (!target || !available(*target, frame) || p.epoch != frame.epoch || frame.frame <= p.frame ||
-        !frame.eventsComplete || hand.device != p.device || !hand.poseValid || p.revision != view.viewRevision ||
+        !frame.eventsComplete || frame.eventCount>kMaxStockGrabEvents ||
+        hand.device != p.device || !hand.poseValid || p.revision != view.viewRevision ||
         p.anchor != target->row->anchorGeneration || p.body != target->row->bodyGeneration)
-        return end(Result::Unconfirmed);
-    if (hand.holding) {
-        return end(hand.held == p.object && matches(frame, p.side, StockGrabEventKind::Grabbed, p.object) ?
-            Result::Confirmed : Result::Unconfirmed);
+        return end(Result::Unconfirmed,Reason::StaleEvidence);
+    const Id other = p.side==Left ? Right : Left;
+    const auto& opposite = frame.hands[other-1];
+    // A queued grab, a missing object and a grip release are all weaker
+    // observations than a HIGGS event plus a matching live reference.
+    const auto grabbed = [&](Id side) {return matches(frame,side,StockGrabEventKind::Grabbed,p.object);};
+    if (opposite.held==p.object) {
+        if (opposite.holding && hand.held!=p.object && grabbed(other))
+            return end(Result::Unconfirmed,Reason::OtherHand,other);
+        return end(Result::Unconfirmed,Reason::UnverifiedGrip);
     }
-    if (!hand.gripDown || hand.triggerDown || frame.frame-p.frame > 15 ||
-        frame.hands[2-p.side].held == p.object) return end(Result::ReleasedToWorld);
+    if (hand.holding && hand.held==p.object && grabbed(p.side))
+        return end(Result::Confirmed,Reason::None,p.side);
+    if (hand.holding || hand.held.referenceHandle || grabbed(other) || grabbed(p.side))
+        return end(Result::Unconfirmed,Reason::UnverifiedGrip);
+    if (frame.frame-p.frame>15) return end(Result::Unconfirmed,Reason::Timeout);
     if (p.request.frame) {
         StockGrabDispatch receipt{};
-        if (grab().base.CopyDispatch(&p.request, &receipt) != Status::Ok) return end(Result::Unconfirmed);
+        if (grab().base.CopyDispatch(&p.request, &receipt) != Status::Ok ||
+            (receipt!=StockGrabDispatch::Submitted && receipt!=StockGrabDispatch::NotSubmitted))
+            return end(Result::Unconfirmed,Reason::StaleEvidence);
         p.submitted = receipt == StockGrabDispatch::Submitted;
         p.request = {};
     }
-    if (!p.submitted && reserved) return end(Result::Unconfirmed);
+    if (!hand.gripDown || hand.triggerDown) {
+        if (!hand.gripDown && !p.submitted && !opposite.holding && !opposite.held.referenceHandle &&
+            backend::ready(p.object,hand.position)) return end(Result::ReleasedToWorld);
+        return end(Result::Unconfirmed,Reason::Interrupted);
+    }
+    if (!p.submitted && reserved) return end(Result::Unconfirmed,Reason::Busy);
     if (!p.submitted && hand.canGrab && backend::ready(p.object, hand.position)) {
         StockGrabRequest request{sizeof(StockGrabRequest), p.side, p.object, 0, frame.epoch, frame.frame};
         if (grab().RequestConfiguredGrab(&request, p.armor) == Status::Ok) p.request = request;
@@ -370,6 +399,8 @@ void run() {
         data.invalidate();
         data.closed = true;
         data.generation = generation;
+        data.latest = {};
+        data.last = {};
         backend::log("Binding " + std::to_string(data.entries.size()) + " player slots in save " + std::to_string(generation));
         for (auto& entry : data.entries) {
             entry.instance = 0;
@@ -447,6 +478,8 @@ void run() {
     auto& out = data.published;
     out.header = {sizeof(PlayerView), kPlayerApiVersion, static_cast<Id>(data.entries.size()), 0,
                   generation, frame.epoch, frame.frame, data.latest};
+    out.receipts = {sizeof(PlayerReceipts), kPlayerReceiptsVersion, generation, frame.epoch, frame.frame,
+                    {data.last[0],data.last[1]}};
     unsigned i{};
     for (const auto& entry : data.entries) {
         auto& dest = out.rows[i++];
@@ -493,6 +526,7 @@ void reset() noexcept {
     data.invalidate();
     data.generation = 0;
     data.latest = {};
+    data.last = {};
     for (auto& e : data.entries) { e.assigned = 0; e.instance = 0; }
 }
 std::vector<SavedBinding> save() {
@@ -517,4 +551,14 @@ extern "C" __declspec(dllexport) const body_slots::PlayerApi* BS_CALL
 BodySlots_QueryPlayerInterface(std::uint32_t version, std::uint32_t size) noexcept {
     return version == body_slots::kPlayerApiVersion && size == sizeof(body_slots::PlayerApi) ?
         &body_slots::player::api : nullptr;
+}
+extern "C" __declspec(dllexport) body_slots::Status BS_CALL
+BodySlots_CopyPlayerReceipts(body_slots::PlayerReceipts* out) noexcept {
+    using namespace body_slots;
+    if (!out || out->structSize!=sizeof(*out) || out->version!=kPlayerReceiptsVersion)
+        return Status::InvalidArgument;
+    auto& data=player::state();
+    std::lock_guard guard(data.publication);
+    *out=data.published.receipts;
+    return out->epoch && out->frame ? Status::Ok : Status::Unavailable;
 }

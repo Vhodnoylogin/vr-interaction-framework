@@ -11,4 +11,8 @@ inline const PlayerApi* FindPlayerService() noexcept {
     auto* api = query ? query(kPlayerApiVersion, sizeof(PlayerApi)) : nullptr;
     return IsCompletePlayerApi(api) ? api : nullptr;
 }
+inline CopyPlayerReceipts FindPlayerReceipts() noexcept {
+    auto module = GetModuleHandleW(L"BodySlots.dll");
+    return module ? reinterpret_cast<CopyPlayerReceipts>(GetProcAddress(module, "BodySlots_CopyPlayerReceipts")) : nullptr;
+}
 } // namespace body_slots

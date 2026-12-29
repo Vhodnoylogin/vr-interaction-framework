@@ -77,6 +77,28 @@ struct PlayerView {
     std::uint64_t generation, epoch, frame;
     PlayerEvent latest;
 };
+// Optional BodySlots_CopyPlayerReceipts export. PlayerApi v1 stays unchanged.
+// One latest result for each physical hand, not a queue. An operation begins
+// at event.sequence == operation. Waiting and its terminal result share it.
+constexpr std::uint32_t kPlayerReceiptsVersion = 1;
+enum class PlayerReason : std::uint32_t {
+    None, Interrupted, StaleEvidence, OtherHand, UnverifiedGrip, Timeout,
+    Busy, SlotConflict, ObjectConflict, EquipmentConflict, StockUnavailable
+};
+struct PlayerReceipt {
+    PlayerEvent event;
+    std::uint64_t operation;
+    std::uint32_t referenceHandle, heldBy; // exact grab event + matching held object, or 0
+    PlayerReason reason;
+    std::uint32_t reserved;
+};
+struct PlayerReceipts {
+    std::uint32_t structSize, version;
+    std::uint64_t generation, epoch, frame;
+    PlayerReceipt hands[2]; // left, right. Event frame 0 = cancelled without a valid frame.
+};
+using CopyPlayerReceipts = Status (BS_CALL *)(PlayerReceipts*);
+static_assert(sizeof(PlayerReceipt)==88 && sizeof(PlayerReceipts)==208 && std::is_trivially_copyable_v<PlayerReceipts>);
 struct PlayerApi {
     std::uint32_t structSize, version;
     Status (BS_CALL *RegisterSlot)(const PlayerSlot*);

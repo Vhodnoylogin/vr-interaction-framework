@@ -17,6 +17,7 @@ using namespace body_slots;
 using namespace body_slots::player;
 using namespace body_slots::detail;
 extern "C" const PlayerApi* BS_CALL BodySlots_QueryPlayerInterface(std::uint32_t, std::uint32_t) noexcept;
+extern "C" Status BS_CALL BodySlots_CopyPlayerReceipts(PlayerReceipts*) noexcept;
 extern "C" const Api* BS_CALL BodySlots_QueryInterface(std::uint32_t, std::uint32_t) noexcept;
 static int checks{};
 #define CHECK(x) do { ++checks; if (!(x)) throw std::runtime_error("line " + std::to_string(__LINE__) + " " #x); } while(false)
@@ -27,7 +28,7 @@ StockGrabIdentity potion{13, 51, 22};
 StockGrabIdentity dispensed{41, 61, 22};
 unsigned equipped[2]{}, selected{}, calls{}, requests{}, removals{}, stores{};
 bool native{}, worn{true}, consent{true}, active{true};
-bool defaultBag{};
+bool defaultBag{}, worldReady{true};
 unsigned blocked{}, lateClaim{};
 StockGrabDispatch receipt{StockGrabDispatch::Submitted};
 std::array<PlayerSlotState, kMaxPlayerSlots> output{};
@@ -103,6 +104,12 @@ PlayerSlotState row(const char* key) {
     for (unsigned j=0; j<view.count; ++j) if (!std::strcmp(output[j].key,key)) return output[j];
     throw std::runtime_error("slot not found");
 }
+PlayerReceipts receipts() {
+    PlayerReceipts result{sizeof(PlayerReceipts),kPlayerReceiptsVersion};
+    CHECK(BodySlots_CopyPlayerReceipts(&result)==Status::Ok);
+    CHECK(result.frame==view.frame && result.generation==view.generation && result.epoch==view.epoch);
+    return result;
+}
 } // namespace fixture
 namespace body_slots::game {
 const StockGrabApi* QueryStockGrabApi(std::uint32_t version, std::uint32_t size) noexcept {
@@ -142,7 +149,7 @@ bool take(const StockGrabIdentity& obj,const float*) {
 bool stow(Id side,Id id) { if (equipped(side)!=id) return false; fixture::equipped[side-1]=0; return true; }
 bool equip(Id side,Id id) { fixture::equipped[side-1]=id; return true; }
 StockGrabIdentity drop(Id,const float*) { fixture::removals++; return fixture::dispensed; }
-bool ready(const StockGrabIdentity&,const float*) { return true; }
+bool ready(const StockGrabIdentity&,const float*) { return fixture::worldReady; }
 }
 void configTests() {
     const auto slot = R"({"id":"a","position":[1,2,3],"rotation":[0,0,90],"anchor":"Pelvis","radius":3})";
@@ -338,7 +345,8 @@ void serviceTests() {
     CHECK(removals==2 && requests==3);
     receipt=StockGrabDispatch::Submitted;
     idle();
-    CHECK(view.latest.outcome==PlayerOutcome::ReleasedToWorld);
+    // An in-flight request and a button release cannot prove a world drop.
+    CHECK(view.latest.outcome==PlayerOutcome::Unconfirmed);
     // A different mod takes the hand after the item is in the world but
     // before a first physical grab can be sent. Do not submit or re-drop it.
     idle(); idle(); press(); fixture::exit();
@@ -448,6 +456,75 @@ void overlapTests() {
     CHECK(equipped[1]==11);
     idle(); idle(); worn=false; defaultBag=false;
 }
+void handoffTests() {
+    using namespace fixture;
+    worn=true; defaultBag=false; selected=22; blocked=0;
+    PlayerReceipts invalid{};
+    CHECK(BodySlots_CopyPlayerReceipts(&invalid)==Status::InvalidArgument);
+    invalid.structSize=sizeof(invalid);
+    CHECK(BodySlots_CopyPlayerReceipts(&invalid)==Status::InvalidArgument);
+    invalid.version=kPlayerReceiptsVersion;
+    auto startDraw=[] {
+        const auto prior=removals;
+        idle(); idle(); press(); fixture::exit();
+        CHECK(view.latest.outcome==PlayerOutcome::Waiting && removals==prior+1);
+        CHECK(receipts().hands[0].operation==view.latest.sequence);
+        return view.latest.sequence;
+    };
+    auto otherGrab=[](bool event) {
+        rest();
+        frame.hands[0].gripDown=1;
+        auto& other=frame.hands[1];
+        other.held=dispensed;
+        other.gripDown=other.holding=1;
+        if (event) {
+            frame.events[0]={StockGrabEventKind::Grabbed,Right,dispensed};
+            frame.eventCount=1;
+        }
+        push();
+    };
+    const auto before=removals, sent=requests;
+    const auto operation=startDraw(); fixture::exit(); otherGrab(true);
+    CHECK(view.latest.physicalHand==Left && view.latest.outcome==PlayerOutcome::Unconfirmed);
+    const auto result=receipts().hands[0];
+    CHECK(result.operation==operation && result.event.sequence>operation && result.heldBy==Right);
+    CHECK(result.reason==PlayerReason::OtherHand && result.referenceHandle==dispensed.referenceHandle);
+    startDraw(); fixture::exit(); otherGrab(false);
+    CHECK(view.latest.outcome==PlayerOutcome::Unconfirmed);
+    CHECK(receipts().hands[0].heldBy==0);
+    startDraw();
+    for (int i=0;i<17;++i) fixture::exit();
+    CHECK(view.latest.outcome==PlayerOutcome::Unconfirmed && requests==sent+3);
+    CHECK(receipts().hands[0].reason==PlayerReason::Timeout);
+    const auto pending=startDraw(); fixture::exit();
+    active=false; rest(); push(false);
+    CHECK(api->CopyState(nullptr,0,&view)==Status::Unavailable);
+    CHECK(BodySlots_CopyPlayerReceipts(&invalid)==Status::Unavailable && !invalid.hands[0].operation);
+    active=true; idle();
+    CHECK(view.latest.action==PlayerAction::Cancel && view.latest.outcome==PlayerOutcome::Unconfirmed);
+    const auto stop=receipts().hands[0];
+    CHECK(stop.reason==PlayerReason::Interrupted && stop.operation==pending && stop.event.frame==0);
+    const auto cancelled=view.latest.sequence;
+    idle(); CHECK(view.latest.sequence==cancelled && requests==sent+4);
+    startDraw(); worldReady=false; idle();
+    CHECK(view.latest.outcome==PlayerOutcome::Unconfirmed);
+    startDraw(); worldReady=true; idle();
+    CHECK(view.latest.outcome==PlayerOutcome::ReleasedToWorld);
+    CHECK(removals==before+6 && requests==sent+4);
+    startDraw(); fixture::exit();
+    receipt=static_cast<StockGrabDispatch>(9);
+    fixture::exit();
+    CHECK(receipts().hands[0].reason==PlayerReason::StaleEvidence && requests==sent+5);
+    receipt=StockGrabDispatch::Submitted;
+    startDraw(); fixture::exit();
+    rest(); frame.hands[0].holding=frame.hands[0].gripDown=1;
+    frame.hands[0].held=dispensed;
+    frame.events[0]={StockGrabEventKind::Grabbed,Left,dispensed}; frame.eventCount=1;
+    push();
+    CHECK(receipts().hands[0].heldBy==Left && view.latest.outcome==PlayerOutcome::Confirmed);
+    CHECK(removals==before+8 && requests==sent+6);
+    worn=false;
+}
 void withdrawalTests() {
     int locked{}, bottle{}, spare{};
     Withdrawal<int> none(0);
@@ -511,7 +588,7 @@ int main(int argc, char** argv) {
             std::printf("PASS %zu player definitions\n",settings.slots.size());
             return 0;
         }
-        configTests(); gestureTests(); controllerTests(); serviceDiscoveryTests(); serviceTests(); overlapTests(); withdrawalTests(); offsetRegionTests();
+        configTests(); gestureTests(); controllerTests(); serviceDiscoveryTests(); serviceTests(); overlapTests(); handoffTests(); withdrawalTests(); offsetRegionTests();
         std::printf("PASS %d checks covering player slots, real runtime, captured input and offset regions\n",checks);
         return 0;
     } catch (const std::exception& error) { std::fprintf(stderr,"FAIL %s\n",error.what()); return 1; }
