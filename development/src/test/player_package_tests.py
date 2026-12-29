@@ -23,6 +23,28 @@ class PlayerPackages(unittest.TestCase):
         h=(ct.c_uint32*2).from_address(query(1,32))
         self.assertEqual(list(h),[32,1])
 
+    def test_receipts_before_first_frame(self):
+        lib=ct.CDLL(str(BIN/"BodySlots.dll"))
+        copy=lib.BodySlots_CopyPlayerReceipts
+        copy.argtypes=(ct.c_void_p,)
+        copy.restype=ct.c_uint32
+        self.assertEqual(copy(None),1)
+        # Two 32-bit header words, three 64-bit stamps, two 88-byte records.
+        size=208
+        for length,version in ((0,1),(200,1),(216,1),(size,2),(size,1)):
+            with self.subTest(length=length,version=version):
+                buf=(ct.c_uint64*(size//8+2))()
+                ct.memset(buf,0xA5,ct.sizeof(buf))
+                ptr=ct.addressof(buf)+8
+                (ct.c_uint32*2).from_address(ptr)[:]=[length,version]
+                before=bytes(buf)
+                if length!=size or version!=1:
+                    self.assertEqual(copy(ptr),1)  # InvalidArgument
+                    self.assertEqual(bytes(buf),before)
+                else:
+                    self.assertEqual(copy(ptr),8)  # Unavailable, no live frame
+                    self.assertEqual(bytes(buf),before[:16]+bytes(size-8)+before[-8:])
+
     def test_installation_tree(self):
         bundles=packages(BIN,DEPS)
         self.assertEqual(set(bundles),{"VRIF-Player-Slots-0.3.0-alpha","VRIF-Player-SDK-0.3.0-alpha"})
