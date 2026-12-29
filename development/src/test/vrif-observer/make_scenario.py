@@ -18,6 +18,9 @@ RIGHT_BELT_CROSS_ARMED = (.27, .78, -.09)
 LEFT_BELT_ARMED = (-.025, .756, -.222)
 LEFT_BELT_CROSS_ARMED = (-.212, .77, -.116)
 HIP = (.115, .737, .135)
+# Aim near (15.34, 7.45, -1.87) in the current pelvis basis. The two
+# unedited spheres overlap by just 1.605 GU. Always verify both live contacts.
+INTERSECTION = (.134, .764, .030)
 # Reaching across turns the VRIK pelvis. Recheck contact before each grip.
 FRONT_BAG = {"right":(0.,.95,-.50), "left":(.295,.951,-.418)}
 AWAY = ((-.32, 1.08, -.34), (.32, 1.08, -.34))
@@ -45,6 +48,8 @@ def build(sample, kind, offhand, bag_form, cycle, independent=None, relay=False,
     side = "left" if offhand else "right"
     if direct_grip and (kind in ("holder","cancel") or kind=="move" and not assigned):
         raise ValueError("direct grip requires a withdrawal")
+    if kind in ("paired","overlap") and (offhand or cycle or relay or look or independent is None):
+        raise ValueError("belt and pouch checks require independent HIGGS samples in one world")
     if kind=="combined" and (offhand or not cycle or relay or look or independent is None):
         raise ValueError("combined requires a new two-hand loadout, a save cycle and independent HIGGS samples")
     if kind=="loadout" and (offhand or relay or bag_form):
@@ -78,7 +83,7 @@ def build(sample, kind, offhand, bag_form, cycle, independent=None, relay=False,
     if sample["args"]["request"] != {"targetFormId":20}:
         raise ValueError("expected the player")
     if independent is not None:
-        if kind not in ("potion","loose","combined") or independent["tool"] != "test-extension" or (
+        if kind not in ("potion","loose","combined","paired","overlap") or independent["tool"] != "test-extension" or (
                 independent["args"]["extension"], independent["args"]["operation"],
                 independent["args"]["request"]) != ("autotest.higgs","sample",{"targetFormId":20}):
             raise ValueError("expected a prepared AutotestHiggs player sample for the potion case")
@@ -190,7 +195,7 @@ def build(sample, kind, offhand, bag_form, cycle, independent=None, relay=False,
         load_state(label)
     # Controller coordinates are requests. Only the live contact sample can
     # establish that this press starts inside the intended zone.
-    contact = ("bodypouches2/potion-bag" if kind in ("potion","holder","combined") else
+    contact = ("bodypouches2/potion-bag" if kind in ("potion","holder","combined","overlap") else
                "vrif.player/waist.left" if kind == "shield" else "vrif.player/waist.right")
     def inside(name, hand, **expected):
         check(name, **{"contact."+hand:contact}, **expected)
@@ -245,13 +250,53 @@ def build(sample, kind, offhand, bag_form, cycle, independent=None, relay=False,
         pose("Release held object "+tag,right=target,s=.55)
         check("Observe after release "+tag,**result)
     check("Initial player",availableSlots=4,leftHanded=left_handed)
-    if kind in ("potion","holder","combined"):
+    if kind=="paired":
+        # Keep stock settings. Use the actual in-game move gesture before
+        # wearing BP2, then require both zones to contain the right hand.
+        item("sword","Skyrim.esm",GEAR["sword"],GEAR["sword"])
+        item("shield","Skyrim.esm",GEAR["shield"],GEAR["shield"])
+        # Positions near the measured centers with both arms lowered.
+        # The two contact assertions below are authoritative on each run.
+        belts=((-0.112,.782,-.225),(.169,.792,-.110))
+        pose("Both at belts",*belts,s=.8)
+        check("Two belt contacts",receiptsCoherent=True,**{
+            "contact.left":"vrif.player/waist.left","contact.right":"vrif.player/waist.right",
+            "sourceEquipment.left":GEAR["shield"],"sourceEquipment.right":GEAR["sword"]})
+        def publish_pair(name,down):
+            frame=frame_at(belts)
+            for role in ("left","right"):
+                frame[role]["controller"]["pressed"]=4 if down else 0
+            action(name,"driver",dict(action="publish",holdSeconds=2,frame=frame),"published",True)
+        publish_pair("Both grips down",True)
+        check("Both pressed",**{"hands.left.grip":True,"hands.right.grip":True})
+        publish_pair("Both grips up",False)
+        pose("Settle both releases",*belts,s=.55)
+        check("Two stows",receiptsCoherent=True,**{"equipment.left":0,"equipment.right":0,
+              "receipts.left.outcome":2,"receipts.right.outcome":2})
+        pose("Return to belt alone",right=POSE,s=.65)
+        inside("Belt before move","right")
+        pose("Start moving assigned belt",right=POSE,grip=True,s=1.85)
+        check("Moving right belt",**{"lastAction.action":5,"lastAction.physicalHand":2})
+        pose("Move belt to hip",right=HIP,grip=True,s=.6)
+        pose("End belt move",right=HIP,s=.6)
+        inside("Right belt at hip","right",**{"lastAction.action":6,"lastAction.outcome":2})
+        contact="multiple"
+    if kind in ("potion","holder","combined","paired","overlap"):
         if not bag_form or bag_form & 0xFFFFFF != 0x803:
             raise ValueError("supply the full BodyPouches.esp:803 FormID in this disposable load order")
         check("Confirm runtime bag",pouchForm=bag_form)
         item("bag","BodyPouches.esp",0x803,bag_form)
         pose("Wait for the holder",right=HIP,s=.6)
         inside("Worn bag and slot","right",pouchWorn=True,availableSlots=5,pouchFlags=1)
+    if kind in ("paired","overlap"):
+        contact="multiple"
+        point=INTERSECTION if kind=="overlap" else HIP
+        item("second sword" if kind=="paired" else "sword","Skyrim.esm",GEAR["sword"],GEAR["sword"])
+        pose("Reach intersection",right=point,s=.55)
+        inside("Two zones with sword","right",**{"equipment.right":GEAR["sword"]})
+        pose("Sword tap in intersection",right=point,grip=True,s=.1)
+        pose("Release in intersection",right=point,s=.5)
+        check("Sword on belt",pouchFlags=1,**{"equipment.right":0,"lastAction.action":3,"lastAction.outcome":2})
     def remove_bag(pitch=None):
         if pitch:
             inspect_hip(True,pitch)
@@ -395,7 +440,12 @@ def build(sample, kind, offhand, bag_form, cycle, independent=None, relay=False,
             pose("Both hands away",s=.7)
             check("Before outside press",**{"contact.left":"","contact.right":""})
             pose("Native secondary grip",hand="left",grip=True,s=.12)
-            pose("Native secondary release",hand="left",s=.48)
+            check("During outside press",**{"hands.left.grip":True})
+            pose("Hold native grip",hand="left",grip=True,s=.45)
+            check("Before outside release",**{"hands.left.grip":True})
+            pose("Native secondary release",hand="left",s=.08)
+            check("Early outside release",**{"hands.left.grip":False})
+            pose("Settle outside release",hand="left",s=.40)
             check("After outside press")
             pose("Pause after outside press",s=1.5)
             check("After outside settle")
@@ -409,10 +459,12 @@ def build(sample, kind, offhand, bag_form, cycle, independent=None, relay=False,
         pose("Commit bag position",right=moved,s=.65)
         inside("Front bag","right",pouchWorn=True,**{"lastAction.action":6,"lastAction.outcome":2})
         remove_bag(44)
-    elif kind in ("potion","loose"):
-        target = HIP if kind=="potion" else POSE
-        expected = dict(pouchFlags=3) if kind=="potion" else dict(pouchFlags=0,eitherHand=False,slotCount=4)
-        deposit("potion",0x3EADD,target,**expected)
+    elif kind in ("potion","loose","paired","overlap"):
+        target = POSE if kind=="loose" else HIP
+        expected = dict(pouchFlags=3) if kind!="loose" else dict(pouchFlags=0,eitherHand=False,slotCount=4)
+        deposit("potion",0x3EADD,INTERSECTION if kind=="overlap" else target,**expected)
+        if kind=="overlap":
+            contact="bodypouches2/potion-bag"
         if front_bag:
             inside("Grip filled pouch here","right",pouchFlags=3)
             pose("Hold filled pouch",right=HIP,grip=True,s=1.9)
@@ -529,7 +581,7 @@ def expect_suite(scenario, suite, case=None, left=False):
     full = suite == "full"
     if full and case in ("cancel","loose"):
         raise ValueError(case+" requires the standalone suite")
-    if not full and (case in ("potion","holder","loadout","combined","greatsword","battleaxe","hammer")
+    if not full and (case in ("potion","holder","loadout","combined","paired","overlap","greatsword","battleaxe","hammer")
                      or case=="shield" and not left):
         raise ValueError(case+" requires a companion in this configuration")
     initial = next(row for row in scenario["steps"] if row["name"]=="Initial player")
@@ -541,7 +593,7 @@ def main():
     parser = ArgumentParser(description=__doc__)
     parser.add_argument("packet",type=Path)
     parser.add_argument("output",type=Path)
-    parser.add_argument("--case",choices=[*GEAR, "move", "potion", "loose", "holder", "loadout", "combined", "cancel"],required=True)
+    parser.add_argument("--case",choices=[*GEAR, "move", "potion", "loose", "holder", "loadout", "combined", "paired", "overlap", "cancel"],required=True)
     parser.add_argument("--suite", choices=["core","full"], help="check companion registrations before any items are added")
     parser.add_argument("--left",action="store_true")
     parser.add_argument("--cycle",action="store_true")

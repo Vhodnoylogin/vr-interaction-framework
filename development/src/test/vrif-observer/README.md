@@ -24,6 +24,12 @@ The reference profiles copied only the baseline INI and load-order files into an
 
 Observer 1.2 adds `--receipts` to the verification workflow. It requires both hand receipts to match the sampled generation, epoch and frame. A changed reference or hand within one operation, mixed samples and a disagreement with Player v1 fail verification. The per-hand rows are historical and can miss intermediate events. Keep the independent HIGGS checks for the actual physical hold and inventory.
 
+With `--case move --assigned --cycle --outside --direct-grip` the outside control measures the left grip, stance and actor height before, during and after the hold. It requires a native effect and unchanged slot sequence. The extra measurements extend the hold. This does not certify a short tap.
+
+Use `--case paired --suite full --bag-form FULL_RUNTIME_ID --higgs-packet HIGGS_PACKET --direct-grip` for the simultaneous shield/sword test and a deliberately moved belt inside the wearable bag. Verify with `--case paired --suite full --input --receipts --preserve-settings` and the normal release and managed-result arguments. Publishing two button states together does not prove simultaneous execution. Compare the two event frames and require both grips and real equipment transitions. The sword must be stowed at the intersection before the potion is stored and drawn. The fixture requires the original settings and a fresh world.
+
+Replace `paired` with `overlap` on both commands to test the narrow intersection of the two original zones without any placement edits. The verifier checks the two measured hand positions, both radii, center offsets relative to the live pelvis, and the empty prior assignment. The controller coordinates are specific to the virtual Vive fixture. A missed contact is insufficient evidence for routing.
+
 ```text
 Autotest.cmd --config CONFIG.json config-check --scenario CHECK.json
 Autotest.cmd --config CONFIG.json run --json --requester VRIF --profile OWN_TEST_PROFILE --scenario CHECK.json --launch-attempts 1 > MANAGED.json

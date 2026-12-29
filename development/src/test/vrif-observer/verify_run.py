@@ -377,7 +377,7 @@ def cancelled(data):
     print("trigger cancelled active chest adjustments on both hands")
 
 
-def pelvis_centers(row):
+def pelvis_centers(row, with_bag=False):
     """Express live slot centers in the independently sampled pelvis basis."""
     bone = row.get("pelvis")
     require(bone and bone["name"] == "NPC Pelvis [Pelv]", "missing player pelvis")
@@ -392,9 +392,12 @@ def pelvis_centers(row):
     determinant = (m[0]*(m[4]*m[8]-m[5]*m[7]) - m[1]*(m[3]*m[8]-m[5]*m[6]) + m[2]*(m[3]*m[7]-m[4]*m[6]))
     require(abs(determinant-1)<.001, "reflected pelvis basis")
     result = {}
-    for key in ("waist.left","waist.right"):
-        point = slot(row,key)["center"]
-        require(len(point)==3 and all(math.isfinite(x) for x in point),"invalid belt position")
+    keys=[("waist.left","vrif.player"),("waist.right","vrif.player")]
+    if with_bag:
+        keys.append(("potion-bag","bodypouches2"))
+    for key,provider in keys:
+        point = slot(row,key,provider)["center"]
+        require(len(point)==3 and all(math.isfinite(x) for x in point),"invalid zone position")
         world = [(x-y)/scale for x,y in zip(point,p,strict=True)]
         result[key] = [dot(world,m[i::3]) for i in range(3)]
     return result
@@ -743,6 +746,80 @@ def bag_motion(data):
     print("filled pouch moved at least",round(displacement,2),"units, both belt distances retained and reset")
 
 
+def paired_stows(data):
+    contact,pressed,stored=[data[k] for k in ("Two belt contacts","Both pressed","Two stows")]
+    related(contact,pressed,stored)
+    frames=[]
+    for index,hand,base in ((1,"left",0x12EB6),(2,"right",0x12EB7)):
+        key="waist."+hand
+        require(contact["equipment"][hand]==pressed["equipment"][hand]==base and
+                not stored["equipment"][hand] and not slot(contact,key)["assignment"] and
+                slot(stored,key)["assignment"]==base,hand+" stow not observed")
+        require(not contact["hands"][hand]["grip"] and pressed["hands"][hand]["grip"] and
+                not stored["hands"][hand]["grip"],hand+" grip edges missing")
+        require(all(slot(row,key)["insideHands"] & index for row in (contact,pressed,stored)),hand+" left belt")
+        r=stored["receipts"][hand]
+        require((r["action"],r["outcome"],r["base"],r["instance"],r["physicalHand"])==
+                (3,2,base,slot(stored,key)["instance"],index) and r["epoch"]==stored["vrifEpoch"] and
+                pressed["vrifFrame"]<r["frame"]<=stored["vrifFrame"] and r["sequence"]>pressed["eventSequence"],
+                hand+" stow receipt mismatch")
+        frames.append(r["frame"])
+    print("physical stow frames", *frames)
+    require(frames[0]==frames[1],"hands resolved on different frames")
+
+
+def stock_intersection(row):
+    centers=pelvis_centers(row,with_bag=True)
+    hand=row["hands"]["right"]
+    require(hand["poseValid"],"no physical right hand")
+    distances=[]
+    for key,provider,center,r in (("waist.right","vrif.player",(13,14,0),8),
+                                  ("potion-bag","bodypouches2",(18,0,-4),9)):
+        target=slot(row,key,provider)
+        require(math.dist(centers[key],center)<.5 and abs(target["radius"]-r*row["pelvis"]["scale"])<.01,
+                key+" differs from stock pelvis geometry")
+        distance=math.dist(target["center"],hand["position"])
+        require(distance<=target["radius"],"hand outside stock "+key)
+        distances.append(round(distance,4))
+    return distances
+
+
+def paired_overlap(data, stock=False):
+    first="Worn bag and slot" if stock else "Right belt at hip"
+    at_hip,armed,stored,bottle,deposit=[data[k] for k in (first,"Two zones with sword",
+        "Sword on belt","Observe in zone potion","Observe after release potion")]
+    related(at_hip,armed,stored,bottle,deposit)
+    if stock:
+        require(not armed["eventSequence"] and not slot(armed,"waist.right")["assignment"],
+                "right belt had been edited or assigned before the stock test")
+    else:
+        event(at_hip,6,2,0,slot(at_hip,"waist.right"))
+    for row in (armed,stored,bottle,deposit):
+        require(row["contact"]["right"]=="multiple" and slot(row,"waist.right")["insideHands"]&2 and
+                slot(row,"potion-bag","bodypouches2")["insideHands"]&2,"missing belt/pouch intersection")
+        if stock:
+            print("stock belt/pouch distances", row["vrifFrame"], stock_intersection(row))
+    target=slot(stored,"waist.right")
+    event(stored,3,2,0x12EB7,target)
+    require(stored["lastAction"]["frame"]>armed["vrifFrame"] and armed["equipment"]["right"]==0x12EB7 and
+            not stored["equipment"]["right"] and stored["pouchFlags"]==1,"sword was not stowed in the belt")
+    event(deposit,2,2,0x3EADD,slot(deposit,"potion-bag","bodypouches2"))
+    require(deposit["lastAction"]["frame"]>bottle["vrifFrame"] and
+            slot(deposit,"waist.right")["assignment"]==target["assignment"]==0x12EB7 and
+            deposit["pouchFlags"]==3,"potion replaced the sword")
+    print("verified wearable pouch and", "stock" if stock else "moved", "belt overlap for sword and potion")
+
+
+def potion_receipt(row, hand, obj, captured):
+    """Tie a receipt to an observed HIGGS identity on its own side of the inventory."""
+    r=row["receipts"][hand]
+    side=1 if hand=="left" else 2
+    require(r["sequence"]==row["eventSequence"] and r["physicalHand"]==side and
+            (r["base"],r["reference"],r["handle"])==(obj["baseFormId"],obj["refFormId"],obj["handle"]) and
+            (r["action"],r["outcome"],r["heldBy"],r["reason"])==((8,2,side,0) if captured else (2,2,0,0)),
+            "potion receipt does not identify the observed bottle and hand")
+
+
 def potion(run, data, hand, loose=False):
     def evidence(name):
         index = next(i for i,s in enumerate(load(run/"scenario.json")["steps"]) if s["name"] == name)
@@ -776,6 +853,10 @@ def potion(run, data, hand, loose=False):
     output = drawn["hands"][hand]["held"]
     require(output and output["handle"] and output["baseFormId"] == base, "no held potion")
     require(output["refFormId"] == drawn["lastAction"]["reference"], "unexpected held reference")
+    if stored.get("receiptsCoherent") or drawn.get("receiptsCoherent"):
+        potion_receipt(stored,"right",ref,False)
+        potion_receipt(drawn,hand,output,True)
+        print("potion receipt handles verified before and after inventory",ref["handle"],output["handle"])
     returned = evidence("Read returned HIGGS potion")["returned"]
     require(returned and int(returned["formId"],16) == output["refFormId"], "HIGGS did not confirm the output")
     require(stock(drawn) == stock(released) == 0 and not released["hands"][hand]["holding"], "withdrawal")
@@ -875,7 +956,9 @@ def verify_editor(run, path):
 
 def verify_input(data, outside):
     """The stationary RealmLorkhan fixture starts upright without intentional jump input."""
-    control = ("Before outside press", "After outside press", "After outside settle")
+    edges = ("During outside press", "Before outside release", "Early outside release")
+    captured = any(name in data for name in edges)
+    control = ("Before outside press", *(edges if captured else ()), "After outside press", "After outside settle")
     height = data["Initial player"]["actorZ"]
     for name,row in data.items():
         if name in control:
@@ -884,13 +967,16 @@ def verify_input(data, outside):
                 f"unexpected player stance or vertical movement at {name}")
     print("stationary actor stayed upright at slot observations")
     if outside:
-        before,after,settled = [data[k] for k in control]
-        related(before,after,settled)
-        for row in (before,after,settled):
+        before,*responses = [data[k] for k in control]
+        related(before,*responses)
+        if captured:
+            require([data[k]["hands"]["left"]["grip"] for k in control]==[False,True,True,False,False,False],
+                    "outside grip not observed")
+        for row in (before,*responses):
             require(not any(s["insideHands"] for s in row["slots"]), "outside control overlaps a slot")
             require(row["eventSequence"] == before["eventSequence"], "outside press triggered a slot action")
         require(not before["sneaking"] and abs(before["actorZ"]-height)<8, "invalid outside baseline")
-        require(any(row["sneaking"] or abs(row["actorZ"]-before["actorZ"])>=8 for row in (after,settled)),
+        require(any(row["sneaking"] or abs(row["actorZ"]-before["actorZ"])>=8 for row in responses),
                 "native jump or sneak outside slots not observed")
         print("observed native secondary grip effect away from all slots")
 
@@ -1292,7 +1378,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("run", type=Path)
     gear = {"sword":0x12EB7, "greatsword":0x1359D, "battleaxe":0x13980, "hammer":0x13981, "shield":0x12EB6}
-    parser.add_argument("--case", choices=[*gear, "move", "potion", "loose", "holder", "loadout", "combined", "cancel"], required=True)
+    parser.add_argument("--case", choices=[*gear, "move", "potion", "loose", "holder", "loadout", "combined", "paired", "overlap", "cancel"], required=True)
     parser.add_argument("--window-proof", type=Path, help="owned WGC captures for bag or equipment views")
     parser.add_argument("--left", action="store_true")
     parser.add_argument("--left-handed", action="store_true", help="expect reversed controller to equipment mapping")
@@ -1317,7 +1403,7 @@ def main():
         verify_managed(args.run,args.managed_result)
     data = samples(args.run,args.left_handed)
     require(data, "no valid VRIF observations")
-    if args.receipts:
+    if args.receipts or args.case in ("paired","overlap"):
         verify_receipts(data)
     if args.suite:
         verify_suite(args.run, data["Initial player"], args.suite)
@@ -1336,7 +1422,14 @@ def main():
                 print(f"last grip to first motion publication ({name}): {seconds:.3f} s")
     verify_draw_gestures(data)
     hand = "left" if args.left else "right"
-    if args.case == "combined":
+    if args.case in ("paired","overlap"):
+        require(hand=="right" and args.suite=="full" and any(s["name"]=="Independent Before grab potion"
+                for s in load(args.run/"scenario.json")["steps"]),"missing full paired scenario")
+        paired_overlap(data,stock=args.case=="overlap")
+        potion(args.run,data,hand)
+        if args.case=="paired":
+            paired_stows(data)
+    elif args.case == "combined":
         require(not args.left and not cold_pair(args.run) and "Observe restored state" in data,
                 "combined requires a fresh right-handed save cycle")
         require(any(s["name"]=="Independent Before grab potion" for s in load(args.run/"scenario.json")["steps"]),

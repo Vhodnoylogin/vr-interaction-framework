@@ -13,7 +13,7 @@ import zipfile
 
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 from make_scenario import build, expect_suite
-from verify_run import verify_receipts
+from verify_run import verify_receipts, paired_stows, paired_overlap, potion_receipt, stock_intersection
 from verify_run import independent_potion, check_layout, editor_geometry, verify_models, pair_stock, restored_sample, verify_release
 from verify_run import skse_records, check_saved_slots, verify_checkpoint
 from verify_run import verify_settings, verify_native_slots, draw_intervals, verify_registrations, verify_pelvis, verify_belt_motion, verify_managed, verify_draw_gestures
@@ -62,6 +62,19 @@ def streams(cycle, side):
 
 
 class Evidence(unittest.TestCase):
+    def test_receipt_must_match_the_measured_bottle(self):
+        for hand,captured,side in (("right",False,2),("left",True,1),("right",True,2)):
+            obj=dict(baseFormId=BASE,refFormId=0xFF000806,handle=315)
+            r=dict(sequence=5,physicalHand=side,base=BASE,reference=obj["refFormId"],handle=obj["handle"],
+                   action=8 if captured else 2,outcome=2,heldBy=side if captured else 0,reason=0)
+            row=dict(eventSequence=5,receipts={hand:r})
+            potion_receipt(row,hand,obj,captured)
+            for field in r:
+                bad=deepcopy(row)
+                bad["receipts"][hand][field]+=1
+                with self.subTest(hand=hand,captured=captured,field=field):
+                    self.assertRaises(ValueError,potion_receipt,bad,hand,obj,captured)
+
     def test_both_hands_and_operation_receipts(self):
         left=dict(physicalHand=1,base=22,instance=1,handle=41,reference=61,sequence=3,operation=3,
                   generation=1,epoch=1,action=4,outcome=4,heldBy=0,reason=0)
@@ -176,6 +189,79 @@ class Evidence(unittest.TestCase):
             self.assertEqual(following["args"]["request"]["grip"],"closed")
             self.assertEqual(following["args"]["request"]["hand"],hand)
         self.assertEqual(grips,count)
+
+    def test_paired_scenario(self):
+        case=build(sample("vrif.player-slots"),"paired",False,0x9000803,False,
+                   sample("autotest.higgs"),direct_grip=True)
+        rows={s["name"]:s for s in case["steps"]}
+        self.assertEqual(len(rows),len(case["steps"]))
+        for name,button in (("Both grips down",4),("Both grips up",0)):
+            frame=rows[name]["args"]["frame"]
+            self.assertEqual([frame[hand]["controller"]["pressed"] for hand in ("left","right")],[button,button])
+        for name in ("Two zones with sword","Observe in zone potion"):
+            self.assertIn(dict(path="result.contact.right",equals="multiple"),rows[name]["assert"])
+        with self.assertRaises(ValueError):
+            expect_suite(case,"core","paired",False)
+
+    def test_narrow_stock_intersection(self):
+        case=build(sample("vrif.player-slots"),"overlap",False,0x9000803,False,
+                   sample("autotest.higgs"),direct_grip=True)
+        rows={s["name"]:s for s in case["steps"]}
+        self.assertNotIn("Move belt to hip",rows)
+        self.assertNotIn("Two stows",rows)
+        for name in ("Two zones with sword","Observe in zone potion"):
+            self.assertIn(dict(path="result.contact.right",equals="multiple"),rows[name]["assert"])
+        self.assertRaises(ValueError,expect_suite,case,"core","overlap",False)
+        row=dict(pelvis=dict(name="NPC Pelvis [Pelv]",position=[0,0,0],scale=1,matrix=[1,0,0,0,1,0,0,0,1]),
+                 slots=[dict(provider="vrif.player",id="waist.left",center=[-13,14,0],radius=8),
+                        dict(provider="vrif.player",id="waist.right",center=[13,14,0],radius=8),
+                        dict(provider="bodypouches2",id="potion-bag",center=[18,0,-4],radius=9)],
+                 hands=dict(right=dict(poseValid=True,position=[15.5,7,-2])))
+        self.assertEqual(stock_intersection(row),[7.6974,7.6974])
+        for target in [1,2]:
+            for update in [dict(center=[15,7,-2]),dict(radius=10)]:
+                changed=deepcopy(row)
+                changed["slots"][target].update(update)
+                self.assertRaises(ValueError,stock_intersection,changed)
+        row["hands"]["right"]["position"]=[18,0,-4]
+        self.assertRaises(ValueError,stock_intersection,row)
+
+    def test_paired_verifier(self):
+        def scene(frame):
+            return dict(vrifGeneration=1,vrifEpoch=1,vrifFrame=frame,lifecycleEpoch=1,process=dict(pid=30),eventSequence=0,
+                        slots=[dict(provider="vrif.player",id="waist."+hand,insideHands=i,assignment=0,instance=i)
+                               for i,hand in enumerate(("left","right"),1)],
+                        equipment=dict(left=0x12EB6,right=0x12EB7),hands=dict(left=dict(grip=False),right=dict(grip=False)))
+        def action(frame,side,instance,kind,base):
+            return dict(sequence=side,action=kind,base=base,instance=instance,frame=frame,physicalHand=side,
+                        outcome=2,generation=1,epoch=1)
+        pressed=scene(2)
+        pressed["hands"]=dict(left=dict(grip=True),right=dict(grip=True))
+        stored=scene(6)
+        stored.update(receipts={},equipment=dict(left=0,right=0))
+        for i,hand in enumerate(("left","right"),1):
+            base=pressed["equipment"][hand]
+            stored["receipts"][hand]=action(3,i,i,3,base)
+            stored["slots"][i-1]["assignment"]=base
+        data={"Two belt contacts":scene(1),"Both pressed":pressed,"Two stows":stored}
+        paired_stows(data)
+        stored["receipts"]["right"]["frame"]=4
+        with self.assertRaises(ValueError):
+            paired_stows(data)
+        labels=("Right belt at hip","Two zones with sword","Sword on belt","Observe in zone potion","Observe after release potion")
+        d={key:scene(i) for i,key in enumerate(labels,10)}
+        moved,armed,stowed,held,deposited=d.values()
+        moved.update(lastAction=action(10,2,2,6,0))
+        for row in list(d.values())[1:]:
+            row.update(contact=dict(right="multiple"))
+            row["slots"].append(dict(provider="bodypouches2",id="potion-bag",insideHands=2,instance=3))
+            row["slots"][1]["assignment"]=0x12EB7
+        stowed.update(lastAction=action(12,2,2,3,0x12EB7),pouchFlags=1,equipment=dict(right=0))
+        deposited.update(lastAction=action(14,2,3,2,0x3EADD),pouchFlags=3)
+        paired_overlap(d)
+        held["slots"][1]["insideHands"]=0
+        with self.assertRaises(ValueError):
+            paired_overlap(d)
 
     def test_combined_scenario(self):
         vrif=sample("vrif.player-slots")
@@ -672,6 +758,20 @@ class Evidence(unittest.TestCase):
         self.assertNotEqual(positions["Hand to belt shield"],positions["Re-enter iron shield right"])
         self.assertEqual(positions["Hand to belt shield"],positions["Re-enter other hand"])
         self.assertEqual(positions["Re-enter iron shield right"],positions["Return proxy to same slot"])
+
+    def test_transient_native_grip(self):
+        names=["Initial player","Before outside press","During outside press","Before outside release",
+               "Early outside release","After outside press","After outside settle"]
+        rows={key:dict(process=1,vrifEpoch=1,vrifGeneration=1,lifecycleEpoch=1,vrifFrame=i+20,
+                       eventSequence=7,actorZ=4506,sneaking=i==3,slots=[dict(insideHands=0)],
+                       hands=dict(left=dict(grip=i in (2,3)))) for i,key in enumerate(names)}
+        verify_input(rows,True)
+        for key,value in (("hands",dict(left=dict(grip=False))),("sneaking",False),("eventSequence",8),
+                          ("slots",[dict(insideHands=1)])):
+            bad=deepcopy(rows)
+            bad[names[3]][key]=value
+            with self.assertRaises(ValueError):
+                verify_input(bad,True)
 
     def test_native_grip(self):
         def state(frame,z=200,sneaking=False):
