@@ -62,7 +62,7 @@ struct State {
     Clock::time_point refresh{};
     std::array<Gesture, 2> gestures{};
     std::array<RuntimeRecord, kMaxInstances> records{};
-    Pending pending{};
+    std::array<Pending,2> pending{};
     bool started{}, closed{}, leftHanded{};
     void record(Handle epoch, Handle frame, const Intent& intent, Result result, Reason reason=Reason::None,
                 Handle operation=0, Id heldBy=0) {
@@ -73,9 +73,9 @@ struct State {
     void cancel() {
         gestures = {};
         for (auto& grip : nativeGrip) grip.reset();
-        if (pending.instance)
-            record(pending.epoch, 0, {Action::Cancel,pending.side,pending.instance,pending.object},
-                   Result::Unconfirmed, Reason::Interrupted, pending.operation);
+        for (const auto& p : pending) if (p.instance)
+            record(p.epoch, 0, {Action::Cancel,p.side,p.instance,p.object},
+                   Result::Unconfirmed, Reason::Interrupted, p.operation);
         pending = {};
         refresh = {};
     }
@@ -220,11 +220,21 @@ InputItem inputItem(const StockGrabFrame& frame, Id side, const PlayerEquipment&
     const auto base=raw && adapter.Original ? adapter.Original(adapter.context,raw) : raw;
     return {raw,base,base ? backend::category(base) : 0};
 }
-void execute(Entry& entry, Intent intent, const RuntimeView& view, const Target& target, const StockGrabFrame& frame) {
+// Commands are serialized on the player update. A command can occupy both
+// equipment channels, but an unrelated inventory transfer stays independent.
+struct FrameUse {
+    Intent first{};
+    Id busy{};
+    bool bothChannels{};
+};
+void execute(Entry& entry, Intent intent, const RuntimeView& view, const Target& target,
+             const StockGrabFrame& frame, FrameUse& used) {
     auto& data = state();
     const auto& s = entry.slot;
     const auto& adapter = data.adapter;
     const auto& hand = frame.hands[intent.side-1];
+    const Id other = intent.side==Left ? Right : Left;
+    auto& pending = data.pending[intent.side-1];
     const auto& d = target.row->configured.instance.effective;
     auto finish = [&](Result status, const char* text, Reason reason=Reason::None) {
         data.record(frame.epoch,frame.frame,intent,status,reason);
@@ -240,7 +250,16 @@ void execute(Entry& entry, Intent intent, const RuntimeView& view, const Target&
         else entry.assigned = base;
         finish(Result::Confirmed, "сохранено");
     };
-    if (!available(target, frame)) return;
+    auto conflict = [&](Reason reason) {finish(Result::Rejected,"конфликт действий",reason);};
+    if (!available(target, frame)) return conflict(Reason::StaleEvidence);
+    const auto& otherPending = data.pending[other-1];
+    if (otherPending.instance==intent.instance || used.first.instance==intent.instance)
+        return conflict(Reason::SlotConflict);
+    if (intent.object.referenceHandle && (intent.object.referenceHandle==otherPending.object.referenceHandle ||
+        intent.object.referenceHandle==used.first.object.referenceHandle)) return conflict(Reason::ObjectConflict);
+    if (used.bothChannels) return conflict(Reason::EquipmentConflict);
+    const bool second=used.first.instance!=0;
+    used.first=intent;
     if (intent.action == Action::Moving) return finish(Result::Ready, "переместите руку и отпустите хват");
     if (intent.action == Action::Move || intent.action == Action::Clear) {
         const bool clear = intent.action == Action::Clear;
@@ -263,7 +282,11 @@ void execute(Entry& entry, Intent intent, const RuntimeView& view, const Target&
         if (!current) return finish(Result::Ready, entry.assigned ? "назначено" : "слот");
         const auto base = adapter.Original ? adapter.Original(adapter.context, current) : current;
         if (base!=intent.object.baseFormId) return reject();
-        if (!acceptable(base) || !equippedCategory(backend::category(base)) || !backend::owned(base)) return reject();
+        if (!acceptable(base) || !equippedCategory(backend::category(base)) || !backend::copies(base)) return reject();
+        if (backend::usesBoth(current)) {
+            if (second || (used.busy & other) || frame.hands[other-1].holding) return conflict(Reason::EquipmentConflict);
+            used.bothChannels=true;
+        }
         if (!backend::stow(intent.side, current)) return finish(Result::Unconfirmed, "оружие осталось в руке");
         return assign(base);
     }
@@ -276,30 +299,41 @@ void execute(Entry& entry, Intent intent, const RuntimeView& view, const Target&
             return reject();
     }
     intent.object.baseFormId = base;
-    if (!base || !backend::owned(base)) return finish(Result::Rejected, "нет предмета в инвентаре",Reason::StockUnavailable);
+    const auto stock=base ? backend::copies(base) : 0u;
+    if (!stock) return finish(Result::Rejected, "нет предмета в инвентаре",Reason::StockUnavailable);
     if (!acceptable(base)) return reject();
     const auto category = backend::category(base);
     if (equippedCategory(category)) {
+        // A drawn weapon remains in the inventory. Count the other hand's
+        // native item or mapped proxy before using the last copy.
+        const Id opposite=backend::equipped(other);
+        const Id original=opposite && adapter.Original ? adapter.Original(adapter.context,opposite) : opposite;
+        if (original==base && stock<2) return conflict(Reason::StockUnavailable);
+        if (backend::usesBoth(opposite)) return conflict(Reason::EquipmentConflict);
         const auto id = adapter.Prepare ? adapter.Prepare(adapter.context, base, backend::offhand(intent.side)) : base;
         if (!id) return reject();
+        if (backend::usesBoth(id)) {
+            if (second || opposite || (used.busy & other) || frame.hands[other-1].holding)
+                return conflict(Reason::EquipmentConflict);
+            used.bothChannels=true;
+        }
         return backend::equip(intent.side, id) ? finish(Result::Confirmed, "экипировано") :
                                                finish(Result::Unconfirmed, "экипировка не подтверждена");
     }
-    if (!hand.canGrab || hand.holding || data.pending.instance) return reject();
+    if (!hand.canGrab || hand.holding || pending.instance) return reject();
     intent.object = backend::drop(base, hand.position);
     if (!intent.object.referenceHandle) {
         intent.object.baseFormId = base;
         return finish(Result::Unconfirmed, "выдача не подтверждена");
     }
-    data.pending = {intent.instance, frame.epoch, frame.frame, target.row->anchorGeneration, target.row->bodyGeneration,
-                    view.viewRevision, intent.side, hand.device, s.requiredArmor, intent.object};
+    pending = {intent.instance, frame.epoch, frame.frame, target.row->anchorGeneration, target.row->bodyGeneration,
+               view.viewRevision, intent.side, hand.device, s.requiredArmor, intent.object};
     data.record(frame.epoch,frame.frame,intent,Result::Waiting);
-    data.pending.operation=data.sequence;
+    pending.operation=data.sequence;
 }
 // Never remove a second item. Only an explicit not-submitted receipt permits
 // another request for the SAME reference.
-void advance(std::span<const Target> targets, const RuntimeView& view, const StockGrabFrame& frame, bool reserved) {
-    auto& p = state().pending;
+void advance(Pending& p, std::span<const Target> targets, const RuntimeView& view, const StockGrabFrame& frame, bool reserved) {
     const auto* target = findTarget(targets, p.instance);
     const auto& hand = frame.hands[p.side-1];
     auto end = [&](Result result, Reason reason=Reason::None, Id heldBy=0) {
@@ -441,14 +475,14 @@ void run() {
     const auto external = backend::reservedHands();
     bool reserved[2] = {backend::nativeAction(Left) || (external & Left),
                         backend::nativeAction(Right) || (external & Right)};
-    if (data.pending.instance) {
-        const bool taken = reserved[data.pending.side-1];
-        reserved[data.pending.side-1] = true;
-        advance(targets, view, frame, taken);
+    for (auto& pending : data.pending) if (pending.instance) {
+        const bool taken = reserved[pending.side-1];
+        reserved[pending.side-1] = true;
+        advance(pending,targets,view,frame,taken);
     }
     const auto now = std::chrono::duration<double>(Clock::now().time_since_epoch()).count();
     const auto gripTime = NativeGrip::now();
-    Intent selected{};
+    std::array<Intent,2> actions{};
     for (Id side : {Left, Right}) {
         auto& gesture = data.gestures[side-1];
         auto prior = gesture.near();
@@ -463,17 +497,35 @@ void run() {
             auto* near = findTarget(targets, gesture.near());
             if (near && !near->slot->flags) backend::pulse(frame.hands[side-1].device, 700);
         }
-        if (intent.instance && (!selected.instance || (intent.action == Action::StoreWorld && selected.action != Action::StoreWorld)))
-            selected = intent;
+        actions[side-1]=intent;
     }
-    if (selected.instance && (backend::reservedHands() & selected.side)) selected = {};
-    if (const auto* chosen = findTarget(targets, selected.instance)) {
-        for (auto& entry : data.entries) if (entry.instance == selected.instance) {
-            execute(entry, selected, view, *chosen, frame);
-            break;
+    // Resolve exact physical drops before taps. A layout edit changes the
+    // shared view revision, so run it last and reject a second concurrent edit.
+    auto order=[](Action a) {
+        return a==Action::StoreWorld ? 0 : (a==Action::Move || a==Action::Clear) ? 2 : 1;
+    };
+    if (order(actions[1].action)<order(actions[0].action)) std::swap(actions[0],actions[1]);
+    FrameUse used{};
+    used.busy=(reserved[0] ? Id(Left) : 0u) | (reserved[1] ? Id(Right) : 0u);
+    for (const auto& action : actions) {
+        if (!action.instance) continue;
+        used.busy |= backend::reservedHands();
+        if ((used.busy & action.side) || backend::nativeAction(action.side)) {
+            data.record(frame.epoch,frame.frame,action,Result::Rejected,Reason::Busy);
+            continue;
+        }
+        if (order(used.first.action)==2) {
+            data.record(frame.epoch,frame.frame,action,Result::Rejected,Reason::SlotConflict);
+            continue;
+        }
+        if (const auto* chosen = findTarget(targets, action.instance)) {
+            for (auto& entry : data.entries) if (entry.instance == action.instance) {
+                execute(entry,action,view,*chosen,frame,used);
+                break;
+            }
         }
     }
-    updatePreviews(targets, selected.instance != 0);
+    updatePreviews(targets,used.first.instance!=0);
     std::lock_guard guard(data.publication);
     auto& out = data.published;
     out.header = {sizeof(PlayerView), kPlayerApiVersion, static_cast<Id>(data.entries.size()), 0,

@@ -153,10 +153,17 @@ Id equipped(Id side) {
     auto* form = p ? p->GetEquippedObject(offhand(side)) : nullptr;
     return form ? form->GetFormID() : 0;
 }
-bool owned(Id id) {
+bool usesBoth(Id id) {
+    auto* item = id ? lookup(id) : nullptr;
+    auto* weapon = item ? item->As<RE::TESObjectWEAP>() : nullptr;
+    return weapon && (weapon->IsTwoHandedSword() || weapon->IsTwoHandedAxe() ||
+                      weapon->IsBow() || weapon->IsCrossbow());
+}
+Id copies(Id id) {
     auto* p = Player::GetSingleton();
     auto* base = lookup(id);
-    return p && base && count(*p, *base) > 0;
+    const int n = p && base ? count(*p,*base) : 0;
+    return n>0 ? static_cast<Id>(n) : 0;
 }
 void stock(std::span<Preview> items) {
     auto* p = Player::GetSingleton();
@@ -211,7 +218,7 @@ bool equip(Id side, Id id) {
     auto* manager = RE::ActorEquipManager::GetSingleton();
     auto* item = lookup(id);
     auto* slot = handSlot(side);
-    if (!p || !item || !slot || !manager || !owned(id)) return false;
+    if (!p || !item || !slot || !manager || !copies(id)) return false;
     if (equipped(side) != id) manager->EquipObject(p, item, nullptr, 1, slot, false, false, true, true);
     if (equipped(side) != id) return false;
     drawHands(*p);

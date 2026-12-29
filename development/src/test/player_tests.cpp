@@ -26,6 +26,9 @@ namespace fixture {
 StockGrabFrame frame{sizeof(StockGrabFrame), 1, 0, 1, 1};
 StockGrabIdentity potion{13, 51, 22};
 StockGrabIdentity dispensed{41, 61, 22};
+StockGrabIdentity second{42, 62, 22};
+int potions=-1;
+unsigned weaponCopies=1;
 unsigned equipped[2]{}, selected{}, calls{}, requests{}, removals{}, stores{};
 bool native{}, worn{true}, consent{true}, active{true};
 bool defaultBag{}, worldReady{true};
@@ -39,7 +42,7 @@ std::vector<RuntimeRecord> runtime(kMaxInstances);
 std::vector<AnchorSample> anchors;
 Status BS_CALL copy(StockGrabFrame* out) { *out = frame; return Status::Ok; }
 Status BS_CALL request(const StockGrabRequest* r, unsigned armor) {
-    if (r->object != dispensed || !r->physicalHand || (armor && !worn)) return Status::InvalidArgument;
+    if ((r->object != dispensed && r->object != second) || !r->physicalHand || (armor && !worn)) return Status::InvalidArgument;
     requests++;
     return Status::Ok;
 }
@@ -128,10 +131,14 @@ Id reservedHands() {
 void pulse(Id,unsigned) {}
 void notice(const char*,std::string_view,Id) {}
 void log(std::string_view m) { std::fprintf(stderr,"%.*s\n",int(m.size()),m.data()); }
-Id category(Id id) { return id == 22 ? Potion : (id == 10 || id == 11) ? Weapon : 0u; }
+Id category(Id id) { return id == 22 ? Potion : (id == 10 || id == 11 || id==12) ? Weapon : 0u; }
+bool usesBoth(Id id) { return id==12; }
+Id copies(Id id) {
+    if (id==22) return fixture::potions<0 ? 1u : static_cast<Id>(fixture::potions);
+    return id ? fixture::weaponCopies : 0;
+}
 Id equipped(Id side) { return fixture::equipped[side-1]; }
 bool offhand(Id side) { return side == Left; }
-bool owned(Id id) { return id != 0; }
 std::vector<PlayerStock> choices(Id mask) {
     CHECK(mask==Potion);
     return {{22,Potion,1}};
@@ -148,7 +155,12 @@ bool take(const StockGrabIdentity& obj,const float*) {
 }
 bool stow(Id side,Id id) { if (equipped(side)!=id) return false; fixture::equipped[side-1]=0; return true; }
 bool equip(Id side,Id id) { fixture::equipped[side-1]=id; return true; }
-StockGrabIdentity drop(Id,const float*) { fixture::removals++; return fixture::dispensed; }
+StockGrabIdentity drop(Id,const float*) {
+    fixture::removals++;
+    if (!fixture::potions) return {};
+    if (fixture::potions>0 && --fixture::potions==1) return fixture::second;
+    return fixture::dispensed;
+}
 bool ready(const StockGrabIdentity&,const float*) { return fixture::worldReady; }
 }
 void configTests() {
@@ -373,7 +385,7 @@ void serviceTests() {
     idle(); press();
     lateClaim=2; // clear at sampling, claimed on the final dispatch check
     idle();
-    CHECK(equipped[0]==10 && view.latest.sequence==beforeClaim);
+    CHECK(equipped[0]==10 && view.latest.sequence==beforeClaim+1 && receipts().hands[0].reason==PlayerReason::Busy);
     blocked=Right; idle();
     press(); idle();
     CHECK(equipped[0]==0 && row("waist.left").assignment==10);
@@ -525,6 +537,93 @@ void handoffTests() {
     CHECK(removals==before+8 && requests==sent+6);
     worn=false;
 }
+namespace fixture {
+void pairFrame(unsigned grips, float xLeft=-13, float xRight=13) {
+    rest();
+    frame.hands[0].position[0]=xLeft;
+    frame.hands[1].position[0]=xRight;
+    frame.hands[0].gripDown=(grips & Left)!=0;
+    frame.hands[1].gripDown=(grips & Right)!=0;
+    push();
+}
+}
+void twoHandTests() {
+    using namespace fixture;
+    worn=false; equipped[0]=10; equipped[1]=11;
+    pairFrame(0); pairFrame(0); pairFrame(Both); pairFrame(0);
+    CHECK(!equipped[0] && !equipped[1]);
+    CHECK(row("waist.left").assignment==10 && row("waist.right").assignment==11);
+    auto both=receipts();
+    CHECK(both.hands[0].event.frame==view.frame && both.hands[1].event.frame==view.frame);
+    CHECK(both.hands[0].event.outcome==PlayerOutcome::Confirmed && both.hands[1].event.outcome==PlayerOutcome::Confirmed);
+    CHECK(both.hands[0].operation!=both.hands[1].operation);
+    pairFrame(Both); pairFrame(Both,-30,30);
+    CHECK(equipped[0]==10 && equipped[1]==11);
+    pairFrame(0); pairFrame(Both); lateClaim=2; pairFrame(0);
+    CHECK(equipped[0]==10 && !equipped[1]);
+    both=receipts();
+    CHECK(both.hands[0].reason==PlayerReason::Busy && both.hands[1].event.outcome==PlayerOutcome::Confirmed);
+    blocked=0; equipped[1]=11;
+    pairFrame(0,-13,-13); pairFrame(Both,-13,-13); pairFrame(0,-13,-13);
+    CHECK(!equipped[0] && equipped[1]==11 && row("waist.left").assignment==10);
+    CHECK(receipts().hands[1].reason==PlayerReason::SlotConflict);
+    // A single native two-handed weapon must not become two assignments.
+    equipped[0]=equipped[1]=12;
+    pairFrame(0); pairFrame(Both); pairFrame(0);
+    CHECK(row("waist.left").assignment==12 && row("waist.right").assignment==11);
+    CHECK(receipts().hands[1].reason==PlayerReason::EquipmentConflict);
+    // The same base can represent one item or two independent copies.
+    equipped[0]=equipped[1]=10;
+    weaponCopies=2;
+    pairFrame(Both); pairFrame(0);
+    CHECK(!equipped[0] && !equipped[1] && row("waist.right").assignment==10);
+    weaponCopies=1;
+    pairFrame(Both); pairFrame(Both,-30,30);
+    CHECK(equipped[0]==10 && !equipped[1] && receipts().hands[1].reason==PlayerReason::StockUnavailable);
+    equipped[0]=0; weaponCopies=2;
+    pairFrame(0); pairFrame(Both); pairFrame(Both,-30,30);
+    CHECK(equipped[0]==10 && equipped[1]==10);
+    weaponCopies=1; equipped[1]=0;
+    // One drop in the right hand and one equipment tap in the left.
+    pairFrame(0); rest();
+    frame.hands[0].gripDown=1;
+    frame.hands[1].position[0]=13;
+    frame.hands[1].gripDown=frame.hands[1].holding=1;
+    frame.hands[1].held=potion; push();
+    rest(); frame.hands[1].position[0]=13;
+    frame.events[0]={StockGrabEventKind::Dropped,Right,potion};
+    frame.eventCount=1; push();
+    CHECK(!equipped[0] && row("waist.left").assignment==10 && row("waist.right").assignment==22);
+    both=receipts();
+    CHECK(both.hands[0].event.frame==both.hands[1].event.frame && both.hands[1].event.action==PlayerAction::StoreWorld);
+    world(false); world(true);
+    CHECK(row("waist.left").assignment==22);
+    const auto before=removals, sent=requests;
+    potions=1; pairFrame(0); pairFrame(Both); pairFrame(Both,-30,30);
+    CHECK(removals==before+1 && potions==0);
+    both=receipts();
+    CHECK(both.hands[0].event.outcome==PlayerOutcome::Waiting && both.hands[1].reason==PlayerReason::StockUnavailable);
+    pairFrame(0); pairFrame(0);
+    potions=2; pairFrame(Both); pairFrame(Both,-30,30);
+    both=receipts();
+    CHECK(removals==before+3 && potions==0 && both.hands[0].event.outcome==PlayerOutcome::Waiting);
+    CHECK(both.hands[1].event.outcome==PlayerOutcome::Waiting && both.hands[0].referenceHandle!=both.hands[1].referenceHandle);
+    pairFrame(Both,-30,30);
+    CHECK(requests==sent+2);
+    rest();
+    for (unsigned i=0;i<2;i++) {
+        auto& h=frame.hands[i];
+        h.holding=h.gripDown=1; h.held=i ? dispensed : second;
+        frame.events[i]={StockGrabEventKind::Grabbed,i+1,h.held};
+    }
+    frame.eventCount=2; push();
+    const auto completed=receipts();
+    for (unsigned i=0;i<2;i++) {
+        CHECK(completed.hands[i].operation==both.hands[i].operation);
+        CHECK(completed.hands[i].event.outcome==PlayerOutcome::Confirmed && completed.hands[i].heldBy==i+1);
+    }
+    potions=-1;
+}
 void withdrawalTests() {
     int locked{}, bottle{}, spare{};
     Withdrawal<int> none(0);
@@ -588,7 +687,7 @@ int main(int argc, char** argv) {
             std::printf("PASS %zu player definitions\n",settings.slots.size());
             return 0;
         }
-        configTests(); gestureTests(); controllerTests(); serviceDiscoveryTests(); serviceTests(); overlapTests(); handoffTests(); withdrawalTests(); offsetRegionTests();
+        configTests(); gestureTests(); controllerTests(); serviceDiscoveryTests(); serviceTests(); overlapTests(); handoffTests(); twoHandTests(); withdrawalTests(); offsetRegionTests();
         std::printf("PASS %d checks covering player slots, real runtime, captured input and offset regions\n",checks);
         return 0;
     } catch (const std::exception& error) { std::fprintf(stderr,"FAIL %s\n",error.what()); return 1; }

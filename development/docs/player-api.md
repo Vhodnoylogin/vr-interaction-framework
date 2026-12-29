@@ -39,6 +39,10 @@ Each hand retains one latest result per save generation. Operation IDs are proce
 
 ## Ownership
 
+Hands are sampled together and committed serially. Actual physical drops go first and edits go last. The physical left hand breaks equal ties. The second action rechecks external hand use, equipment and stock after the first. A shared slot, reference, native two-handed weapon or simultaneous layout edit can prevent that action. Consult the initiating hand's receipt for the reason. A busy hand discovered before any gesture was accepted generates no operation. Two copies of an eligible one-handed weapon can be drawn independently. A native two-handed weapon occupies both channels, while the raw proxy returned by an equipment adapter can occupy one.
+
+For storage the effective content mask filters candidates before priority and distance. A callback veto ends the chosen action. Pulls and layout edits keep their original spatial target. A tap is valid only if the armed equipment and its mapping are unchanged when released.
+
 FindPlayerService checks the v1 size, version and all three required methods. A complete table can still return Status::Unavailable from CopyState until a world frame exists. Check the result of each call.
 
 Zero the entire destination array before replacing a Definition string with a shorter value. Every byte after the first NUL must be zero. This keeps equivalent definitions byte-identical and prevents stale suffixes from surviving a rename.

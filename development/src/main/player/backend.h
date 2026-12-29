@@ -21,7 +21,8 @@ void log(std::string_view message);
 Id category(Id base);
 Id equipped(Id side);
 bool offhand(Id side);
-bool owned(Id base);
+bool usesBoth(Id equipped);
+Id copies(Id base);
 std::vector<PlayerStock> choices(Id mask);
 struct Preview {
     Id form, count;
