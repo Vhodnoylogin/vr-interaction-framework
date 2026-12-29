@@ -342,6 +342,69 @@ void ExpireIdleSources() {
     f.Tick(.31); other();
     CHECK(f.Copy()[1].state==unsigned(RegionSpatialState::Inside));
 }
+void StalledClientAmongEight() {
+    // Original report: eight clients, four spheres each, two tracked hands.
+    // Keep the eighth registration alive while only the other seven publish.
+    Fixture f;
+    CHECK(regions.RemoveRegion(f.owner,f.region.regionId,f.region.revision)==Status::Ok);
+    struct Client {
+        std::uint64_t owner{};
+        InteractionRegionRecord shapes[4]{};
+    } clients[8]{};
+    unsigned index=0;
+    for(auto& c:clients) {
+        auto spec=f.Spec();
+        std::memset(spec.provider,0,sizeof(spec.provider));
+        std::snprintf(spec.provider,sizeof(spec.provider),"client-%u",++index);
+        CHECK(f.base->RegisterClient(spec.provider,&c.owner)==Status::Ok);
+        unsigned sphere=0;
+        for(auto& shape:c.shapes) {
+            std::snprintf(spec.key,sizeof(spec.key),"chest-%u",++sphere);
+            CHECK(regions.UpsertRegion(c.owner,&spec,0,&shape)==Status::Ok);
+        }
+    }
+    auto tick=[&](unsigned active) {
+        f.Tick(1./90);
+        RegionEvaluationFrame frame{sizeof(frame),0,f.epoch,f.save,f.frame,f.time};
+        for(unsigned i=0;i<active;++i) {
+            RegionEvaluation batch[8]{};
+            unsigned n=0;
+            for(const auto& shape:clients[i].shapes) for(auto side:{1,2}) {
+                auto& e=batch[n++];
+                e=f.Evaluation(0,0,0,100,side);
+                e.regionId=shape.regionId;
+                e.expectedRegionRevision=shape.revision;
+            }
+            auto view=View();
+            CHECK(regions.Publish(clients[i].owner,&frame,batch,n,&view)==Status::Ok);
+        }
+    };
+    auto inspect=[&](RegionSpatialState eighth) {
+        const auto rows=f.Copy();
+        CHECK(rows.size()==64);
+        unsigned affected=0;
+        for(const auto& row:rows) {
+            bool last=false;
+            for(const auto& shape:clients[7].shapes) last|=row.regionId==shape.regionId;
+            if(last) ++affected;
+            CHECK(row.state==unsigned(last ? eighth : RegionSpatialState::Ready));
+            if(last && eighth==RegionSpatialState::Unavailable) {
+                CHECK(row.unavailableReason==unsigned(RegionUnavailableReason::Stale));
+                CHECK(row.evaluated.frame+45==f.frame);
+                CHECK(row.dwellElapsedSeconds==0 && row.enteredAtSeconds==0);
+            } else CHECK(row.evaluated.frame==f.frame);
+        }
+        CHECK(affected==8);
+    };
+    for(int i=0;i<21;++i) tick(8);
+    inspect(RegionSpatialState::Ready);
+    for(int i=0;i<45;++i) tick(7);
+    inspect(RegionSpatialState::Unavailable);
+    tick(8);
+    inspect(RegionSpatialState::Inside);
+    for(auto& c:clients) CHECK(f.base->ReleaseClient(c.owner)==Status::Ok);
+    CHECK(f.Copy().empty());
+}
 void NoPublisherClock() {
     Fixture f;
     auto spec=f.Spec(); spec.maxSampleAgeSeconds=.03; spec.dwellSeconds=.01;
@@ -382,7 +445,7 @@ void Capacities() {
 int main() {
     try {
         GeometryAndHysteresis(); DwellAndDiscontinuities(); InvalidSamplesAndScopes(); RegistrySaveReset(); StandaloneWorldLifecycle(); StockInitialScene(); OwnershipRevisionAndCopies(); IndependentPairsAndLeaseRelease(); ReorderedBatchCommitsTogether(); RolledBackReleasePreservesRows(); Capacities();
-        ExpireIdleSources(); NoPublisherClock();
+        ExpireIdleSources(); StalledClientAmongEight(); NoPublisherClock();
         std::cout<<"interaction region checks: "<<checks<<" passed\n"; return 0;
     } catch(const std::exception& e) { std::cerr<<e.what()<<'\n'; return 1; }
 }
