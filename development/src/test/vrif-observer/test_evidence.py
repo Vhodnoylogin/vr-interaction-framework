@@ -13,7 +13,7 @@ import zipfile
 
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 from make_scenario import build, expect_suite
-from verify_run import verify_receipts, paired_stows, paired_overlap, potion_receipt, stock_intersection
+from verify_run import verify_receipts, paired_stows, paired_overlap, potion_receipt, stock_intersection, nearby_capture
 from verify_run import independent_potion, check_layout, editor_geometry, verify_models, pair_stock, restored_sample, verify_release
 from verify_run import skse_records, check_saved_slots, verify_checkpoint
 from verify_run import verify_settings, verify_native_slots, draw_intervals, verify_registrations, verify_pelvis, verify_belt_motion, verify_managed, verify_draw_gestures
@@ -189,6 +189,43 @@ class Evidence(unittest.TestCase):
             self.assertEqual(following["args"]["request"]["grip"],"closed")
             self.assertEqual(following["args"]["request"]["hand"],hand)
         self.assertEqual(grips,count)
+
+    def test_close_controllers(self):
+        args=sample("vrif.player-slots"),"potion",False,0x9000803,False,sample("autotest.higgs")
+        case=build(*args,direct_grip=True,close_hands=True)
+        steps={s["name"]:s for s in case["steps"]}
+        self.assertIn("Independent Observe draw potion",steps)
+        self.assertIn("Right armed for draw",steps)
+        self.assertNotIn("Confirm withdrawal",steps)
+        for name,buttons in (("Grip potion",[0,4]),("Draw potion",[4,4]),("Release potion",[0,0])):
+            frame=steps[name]["args"]["frame"]
+            self.assertEqual([frame[k]["controller"]["pressed"] for k in ("left","right")],buttons)
+        self.assertEqual(steps["Read left HIGGS potion"]["args"]["args"],[True])
+        self.assertRaises(ValueError,build,*args,close_hands=True)
+        self.assertRaises(ValueError,build,*args,close_hands=True,direct_grip=True,mixed=True)
+
+    def test_catcher_can_differ_from_requester(self):
+        obj=dict(baseFormId=BASE,refFormId=0xff000871,handle=1112344)
+        r=dict(sequence=3,operation=2,physicalHand=2,base=BASE,reference=obj["refFormId"],handle=obj["handle"],
+               frame=10,action=8,outcome=6,heldBy=1,reason=3)
+        def frame(index,left,right,holder=None):
+            return dict(vrifFrame=index,process=1,vrifGeneration=1,vrifEpoch=1,lifecycleEpoch=1,
+                        contact=dict(right="bodypouches2/potion-bag"),eventSequence=1 if index==9 else 3,
+                        receipts=dict(right=deepcopy(r)),
+                        hands={k:dict(holding=holder==k,grip=down,poseValid=True)
+                               for k,down in (("left",left),("right",right))})
+        start=frame(9,False,True)
+        end=frame(15,False,False)
+        draw=frame(12,True,True,"left")
+        self.assertEqual(nearby_capture(start,draw,end),"left")
+        potion_receipt(draw,"right",obj,True,True)
+        for change in (dict(heldBy=2),dict(reason=0),dict(outcome=5),dict(physicalHand=1)):
+            bad=deepcopy(draw)
+            bad["receipts"]["right"].update(change)
+            self.assertRaises(ValueError,potion_receipt,bad,"right",obj,True,True)
+        self.assertRaises(ValueError,nearby_capture,start,frame(12,True,True),end)
+        self.assertRaises(ValueError,nearby_capture,start,draw,dict(end,eventSequence=4))
+        self.assertRaises(ValueError,nearby_capture,start,draw,frame(15,False,False,"left"))
 
     def test_paired_scenario(self):
         case=build(sample("vrif.player-slots"),"paired",False,0x9000803,False,

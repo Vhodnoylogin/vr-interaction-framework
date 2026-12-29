@@ -30,6 +30,8 @@ Use `--case paired --suite full --bag-form FULL_RUNTIME_ID --higgs-packet HIGGS_
 
 Replace `paired` with `overlap` on both commands to test the narrow intersection of the two original zones without any placement edits. The verifier checks the two measured hand positions, both radii, center offsets relative to the live pelvis, and the empty prior assignment. The controller coordinates are specific to the virtual Vive fixture. A missed contact is insufficient evidence for routing.
 
+For an adversarial withdrawal, add `--direct-grip --close-hands` to the single right-hand potion case with an independent HIGGS packet, no save cycle. Start with the right hand in the bag and bring the two controllers together with both grips down. This is a discrete file-driver pose intended to challenge attribution. Verify with `--case potion --suite full --receipts --preserve-settings`. The unclaimed left grip can trigger native sneaking, so the upright-only `--input` check does not apply. The verifier requires a single physical holder, the exact bottle, an independent grab/drop pair and one debit. A confirmed right catch establishes only the ordinary right-hand branch. The [optional Regions prelude](../vrif-regions/README.md) also exercises stalled clients before the bag is equipped.
+
 ```text
 Autotest.cmd --config CONFIG.json config-check --scenario CHECK.json
 Autotest.cmd --config CONFIG.json run --json --requester VRIF --profile OWN_TEST_PROFILE --scenario CHECK.json --launch-attempts 1 > MANAGED.json

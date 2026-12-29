@@ -810,14 +810,36 @@ def paired_overlap(data, stock=False):
     print("verified wearable pouch and", "stock" if stock else "moved", "belt overlap for sword and potion")
 
 
-def potion_receipt(row, hand, obj, captured):
+def potion_receipt(row, hand, obj, captured, other=False):
     """Tie a receipt to an observed HIGGS identity on its own side of the inventory."""
     r=row["receipts"][hand]
     side=1 if hand=="left" else 2
+    disposition=(8,2,side,0) if captured else (2,2,0,0)
+    if other:
+        require(captured, "cross-hand outcome is only meaningful after withdrawal")
+        disposition=(8,6,3-side,3)
     require(r["sequence"]==row["eventSequence"] and r["physicalHand"]==side and
             (r["base"],r["reference"],r["handle"])==(obj["baseFormId"],obj["refFormId"],obj["handle"]) and
-            (r["action"],r["outcome"],r["heldBy"],r["reason"])==((8,2,side,0) if captured else (2,2,0,0)),
+            (r["action"],r["outcome"],r["heldBy"],r["reason"])==disposition,
             "potion receipt does not identify the observed bottle and hand")
+
+
+def nearby_capture(armed, draw, end):
+    """The initiating hand and the hand that actually closed on the bottle can differ."""
+    related(armed,draw,end)
+    require(armed["contact"]["right"]=="bodypouches2/potion-bag" and
+            armed["hands"]["right"]["grip"] and not armed["hands"]["left"]["grip"] and
+            not any(h["holding"] for h in armed["hands"].values()), "wrong initiating hand or zone")
+    require(all(h["poseValid"] and h["grip"] for h in draw["hands"].values()) and
+            not any(h["grip"] or h["holding"] for h in end["hands"].values()),
+            "missing paired press or release")
+    holders = [name for name,h in draw["hands"].items() if h["holding"]]
+    require(len(holders)==1, "one physical holder required")
+    r=draw["receipts"]["right"]
+    require(armed["eventSequence"]+1==r["operation"]==r["sequence"]-1 and
+            end["eventSequence"]==r["sequence"] and
+            armed["vrifFrame"]<r["frame"]<=draw["vrifFrame"], "missing, late or repeated operation")
+    return holders[0]
 
 
 def potion(run, data, hand, loose=False):
@@ -849,18 +871,33 @@ def potion(run, data, hand, loose=False):
     require(stored["lastAction"]["reference"] == source and not stored["hands"]["right"]["holding"], "source")
     require(stock(before) == stock(near) == 0 and stock(stored) == stock(inside) == 1, "pickup count")
     side = 1 if hand == "left" else 2
-    event(drawn, 8, side, base, bag(drawn))
-    output = drawn["hands"][hand]["held"]
+    close = "Right armed for draw" in data
+    holder = hand
+    if close:
+        require(hand=="right" and not loose and stock(data["Right armed for draw"])==1,
+                "unexpected close-hand setup")
+        holder = nearby_capture(data["Right armed for draw"], drawn, released)
+    if holder==hand:
+        event(drawn, 8, side, base, bag(drawn))
+    else:
+        require(drawn["lastAction"]["instance"]==bag(drawn)["instance"] and drawn["receiptsCoherent"],
+                "wrong source of cross-hand withdrawal")
+    output = drawn["hands"][holder]["held"]
     require(output and output["handle"] and output["baseFormId"] == base, "no held potion")
     require(output["refFormId"] == drawn["lastAction"]["reference"], "unexpected held reference")
     if stored.get("receiptsCoherent") or drawn.get("receiptsCoherent"):
         potion_receipt(stored,"right",ref,False)
-        potion_receipt(drawn,hand,output,True)
+        potion_receipt(drawn,hand,output,True,holder!=hand)
         print("potion receipt handles verified before and after inventory",ref["handle"],output["handle"])
     returned = evidence("Read returned HIGGS potion")["returned"]
+    if close:
+        other = evidence("Read left HIGGS potion")["returned"]
+        if holder=="left":
+            returned,other=other,returned
+        require(other is None, "the other HIGGS hand also reports an object")
     require(returned and int(returned["formId"],16) == output["refFormId"], "HIGGS did not confirm the output")
-    require(stock(drawn) == stock(released) == 0 and not released["hands"][hand]["holding"], "withdrawal")
-    print("observed one potion stored and withdrawn", hand, hex(source), hex(output["refFormId"]))
+    require(stock(drawn) == stock(released) == 0 and not released["hands"][holder]["holding"], "withdrawal")
+    print("one potion withdrawn, requested",hand,"held by",holder,hex(source),hex(output["refFormId"]))
     if any(s["name"]=="Observe after release magicka" for s in load(run/"scenario.json")["steps"]):
         wrong_effect(data,evidence)
     mixed = any(s["name"]=="Mixed bag inventory" for s in load(run/"scenario.json")["steps"])
@@ -869,7 +906,9 @@ def potion(run, data, hand, loose=False):
     if any(row["name"]=="Moved filled pouch" for row in load(run/"scenario.json")["steps"]):
         bag_motion(data)
     if any(row["name"].startswith("Independent ") for row in load(run/"scenario.json")["steps"]):
-        independent_potion(data, hand, evidence, mixed)
+        independent_potion(data, holder, evidence, mixed)
+    elif close:
+        raise ValueError("missing independent close-hand witness")
     if any(row["name"]=="Confirm inactive bag" for row in load(run/"scenario.json")["steps"]):
         empty,clear,removed = [data[key] for key in ("Reject empty bag","Confirm filter reset","Confirm inactive bag")]
         related(released,empty,clear,removed)

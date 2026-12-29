@@ -43,9 +43,12 @@ def checkpoint_pair(ess):
 
 def build(sample, kind, offhand, bag_form, cycle, independent=None, relay=False, assigned=False, pair=False,
           outside=False, look=False, mixed=False, mismatch=False, resume=None, left_handed=False, front_bag=False,
-          direct_grip=False):
+          direct_grip=False, close_hands=False):
     forms = {"left": 1, "right": 2}
     side = "left" if offhand else "right"
+    if close_hands and (kind!="potion" or offhand or cycle or mixed or mismatch or front_bag or look
+                        or not direct_grip or independent is None):
+        raise ValueError("close hands requires one right-hand potion, direct grip and independent HIGGS")
     if direct_grip and (kind in ("holder","cancel") or kind=="move" and not assigned):
         raise ValueError("direct grip requires a withdrawal")
     if kind in ("paired","overlap") and (offhand or cycle or relay or look or independent is None):
@@ -149,9 +152,9 @@ def build(sample, kind, offhand, bag_form, cycle, independent=None, relay=False,
         req = dict(action="set_fixture_inventory_quantity", item=dict(plugin=plugin,localId=f"{local:06X}"),
                    owner="player",quantityItems=count)
         action(name,"platform",dict(operation="object.perform",request=req),"inventory.quantity.items",count)
-    def series(label, count, interval, worn=None):
+    def series(label, count, interval, worn=None, timeout=25):
         view = deepcopy(sample)
-        view.update(name=label,timeout=25)
+        view.update(name=label,timeout=timeout)
         view["args"]["sampling"]=dict(samples=count,intervalSeconds=interval,
             witness=dict(identityPaths=["actor.form"],requireEvidence=[dict(path="actor.form",equals=20)]))
         view["assert"]=[dict(path="result.complete",equals=True),dict(path="result.count",equals=count)]
@@ -213,6 +216,25 @@ def build(sample, kind, offhand, bag_form, cycle, independent=None, relay=False,
             action("Grip "+name,"driver",dict(action="publish",frame=frame,holdSeconds=10),"published",True)
         else:
             pose("Grip "+name,*loc,hand,grip=True,s=.10)
+        if close_hands:
+            # Bring the controllers together and press the other grip only
+            # after the initiating right grip was actually observed in-game.
+            check("Right armed for draw",**{"hands.right.grip":True})
+            def together(label, pressed):
+                frame = frame_at(((.030,.99,-.265),(.060,.99,-.265)))
+                for role in ("left","right"):
+                    frame[role]["controller"]["pressed"]=4 if pressed else 0
+                action(label,"driver",dict(action="publish",holdSeconds=10,frame=frame),"published",True)
+            together("Draw potion",True)
+            series("Observe close hands",4,.2,timeout=20)
+            check("Observe draw potion",**{"hands.left.grip":True,"hands.right.grip":True})
+            for role, left in (("returned",False), ("left",True)):
+                action("Read "+role+" HIGGS potion","papyrus",dict(action="call",script="HiggsVR",
+                       function="GetGrabbedObject",args=[left],timeoutMs=3000))
+            together("Release potion",False)
+            series("Observe release",4,.2,timeout=20)
+            check("Observe equipped potion")
+            return
         pose("Draw "+name,*AWAY,hand,grip=True,s=.45)
         check("Observe draw "+name)
         release = AWAY
@@ -495,6 +517,8 @@ def build(sample, kind, offhand, bag_form, cycle, independent=None, relay=False,
             load_state()
         reach_point = FRONT_BAG[side] if front_bag else target
         draw("potion",reach_point)
+        if close_hands:
+            return scn
         check("Confirm withdrawal", **expected, **{"lastAction.action":8,"lastAction.outcome":2,
              "lastAction.physicalHand":forms[side],"lastAction.base":0x3EADD})
         if kind=="loose":
@@ -611,11 +635,13 @@ def main():
                         help="press the Vive grip at confirmed contact and immediately start the bounded draw")
     parser.add_argument("--bag-form",type=lambda x:int(x,0))
     parser.add_argument("--higgs-packet",type=Path,help="also sample an independent prepared AutotestHiggs plugin")
+    parser.add_argument("--close-hands",action="store_true",help="bring both gripping hands to the drawn bottle")
     args = parser.parse_args()
     sample = json.loads((args.packet/"scenario.json").read_bytes())["steps"][0]
     independent = json.loads((args.higgs_packet/"scenario.json").read_bytes())["steps"][0] if args.higgs_packet else None
     result = build(sample,args.case,args.left,args.bag_form,args.cycle,independent,args.relay,args.assigned,
-                   args.pair,args.outside,args.look,args.mixed,args.mismatch,args.resume,args.left_handed,args.front_bag,args.direct_grip)
+                   args.pair,args.outside,args.look,args.mixed,args.mismatch,args.resume,args.left_handed,args.front_bag,
+                   args.direct_grip,args.close_hands)
     if args.suite:
         expect_suite(result,args.suite,args.case,args.left)
     with args.output.open("x",encoding="utf-8",newline="\n") as file:
