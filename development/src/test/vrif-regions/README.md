@@ -18,13 +18,15 @@ Append the staged plugin and extension from PACKET/config-fragment.json to a cop
 python -I -B verify_scene.py RUN MANAGED.json PACKAGES PROBE/VRIFRegionProbe.dll
 ```
 
+To reproduce the longer check, generate the player scenario with `--case potion --direct-grip --close-hands --suite full --higgs-packet HIGGS_PACKET --bag-form RUNTIME_ID`. Supply that JSON in place of COMBINED.json and pass `--then-close-hands` to make_scene.py. The six startup steps are followed by the bag and independent HIGGS observations. The verifier reports the initiating hand and the actual holder separately. Do not infer an interception from two grip buttons or nearby hand poses. Grip outside a slot may operate the game's sneak control.
+
 ## Measurements
 
-The first valid pair of hand positions after warmup defines a stationary origin. Four world-space spheres per client sample the two tracked VRIK hands. No control input, inventory request, physics change, slot edit or saved-game write is issued by the fixture.
+In 1.1.0 the scenario uses an open-arm pose after the initial player snapshot. The callback waits for two open, empty hands 68–106 Skyrim units apart after warmup. Their midpoint defines a stationary origin. Four world-space spheres per client sample the two tracked VRIK hands. The fixture issues no control input, inventory request, physics change, slot edit or saved-game write.
 
 1. All 64 pairs must pass an 80 ms dwell. Client eight then skips 45 player frames, exceeding the 150 ms age limit.
 2. Its eight pairs must retain their original source frame with unavailable/stale status and zero dwell. The other 56 must remain ready.
 3. On resuming, all eight must start inside with zero dwell. After all 64 are ready, stop every publisher for at least 200 ms.
 4. A copy pinned to the last fresh revision must report conflict. The new view must contain 64 stale rows. Releasing the eight writers must empty both views. Release the observer too.
 
-The game reports the actual frame numbers and elapsed times. The scenario uses no physical hand motion. The player checks verify that these test zones caused no player operation. A failed shutdown remains an overall failure even after correct measurements. Record the findings in [validation.ru.md](../vrif-observer/validation.ru.md) before removing restored run files.
+The game reports actual frame numbers and elapsed times. The verifier requires the entire test interval to fall between two player snapshots in the same world, with no player operation. Version 1.0.0 could run during world startup and only established API behavior during that interval. A failed shutdown remains an overall failure even after correct measurements. Record the findings in [validation.ru.md](../vrif-observer/validation.ru.md) before removing restored run files.

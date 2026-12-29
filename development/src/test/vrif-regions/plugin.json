@@ -1,7 +1,7 @@
 {
   "id": "vrif.region-test",
   "name": "VRIFRegionProbe",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "provider": "vrif_regions",
   "author": "Vhodnoylogin",
   "editions": ["vr"],

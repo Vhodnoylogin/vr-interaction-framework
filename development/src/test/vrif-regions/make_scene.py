@@ -24,6 +24,16 @@ def build(base, packet):
         if step["tool"] != "test-extension" or (args["extension"], args["operation"], args["request"]) != (
                 plugin, "sample", {"targetFormId":20}):
             raise ValueError("Use the prepared player packet for " + plugin)
+    if sample["args"]["version"] != "1.1.0":
+        raise ValueError("Expected the spread-gated probe")
+    spread = dict(name="Spread open hands", tool="platform", timeout=20,
+        args=dict(operation="controller.perform",request=dict(
+            action="pose_and_grip", hand="right", grip="open", durationSeconds=.8,
+            trackingPosition=dict(units="metres",xyz=[.61,1.19,-.19]),
+            trackingOrientation=dict(quaternionXYZW=[0,0,0,1]),
+            otherHandPosition=dict(units="metres",xyz=[-.61,1.19,-.19]),
+            referenceHeadPosition=dict(units="metres",xyz=[0,1.65,0]))))
+    spread["assert"] = [dict(path="inputIssued",equals=True)]
     sample.update(name="Observe expiry of regions", poll=True, timeout=20)
     sample["args"]["subjectSampling"] = dict(samples=12, intervalSeconds=.5,
                                              identityPaths={"actor.form":"targetFormId"})
@@ -33,7 +43,7 @@ def build(base, packet):
     for step in (setup[2], final):
         step["assert"].append(dict(path="result.eventSequence", equals=0))
     return dict(schemaVersion=1, name="VRIF Regions with eight temporary clients", cell=base["cell"],
-                startMode=base["startMode"], requireSaveCustody=True, steps=[*setup, sample, final])
+                startMode=base["startMode"], requireSaveCustody=True, steps=[*setup, spread, sample, final])
 
 
 if __name__ == "__main__":
@@ -41,8 +51,15 @@ if __name__ == "__main__":
     parser.add_argument("base", type=Path, help="The generated VRIF full scenario")
     parser.add_argument("packet", type=Path, help="The prepared VRIFRegionProbe packet directory")
     parser.add_argument("output", type=Path)
+    parser.add_argument("--then-close-hands", action="store_true", help="continue with the prepared close-hands case")
     args = parser.parse_args()
-    scenario = build(json.loads(args.base.read_bytes()), json.loads((args.packet/"scenario.json").read_bytes()))
+    base = json.loads(args.base.read_bytes())
+    scenario = build(base, json.loads((args.packet/"scenario.json").read_bytes()))
+    if args.then_close_hands:
+        if not any(row["name"] == "Right armed for draw" for row in base["steps"]):
+            raise ValueError("Use a generated --close-hands scenario")
+        scenario["name"] = "VRIF Regions in gameplay and both hands near the withdrawn potion"
+        scenario["steps"].extend(base["steps"][3:])
     with args.output.open("x", encoding="utf-8") as out:
         json.dump(scenario, out, indent=2, allow_nan=False)
         out.write("\n")

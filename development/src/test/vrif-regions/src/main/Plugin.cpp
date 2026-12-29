@@ -24,6 +24,7 @@ Report published;
 std::uint64_t world{}, active{}, lastEpoch{}, lastGeneration{}, lastFrame{};
 unsigned warm{};
 bool connected{};
+bool running{};
 
 template<class Fn> auto query(HMODULE mod,const char* name,std::uint32_t size) {
     const auto fn=reinterpret_cast<Fn>(GetProcAddress(mod,name));
@@ -41,6 +42,7 @@ void afterHands() noexcept {
         active=current;
         lastFrame=0;
         warm=0;
+        running=false;
     }
     if(fixture.report().finished) return;
     StockGrabFrame f{sizeof(f),kStockGrabApiVersion};
@@ -56,6 +58,20 @@ void afterHands() noexcept {
     lastGeneration=r.generation;
     lastFrame=f.frame;
     if(warm<32) { ++warm; return; }
+    if(!running) {
+        // Wait for a deliberate open-arm pose after the first player sample.
+        // The verifier also rejects any baseline predating that sample.
+        const auto& l=f.hands[0];
+        const auto& h=f.hands[1];
+        if(l.gripDown || h.gripDown || l.holding || h.holding) return;
+        float d2{};
+        for(unsigned i=0;i<3;++i) {
+            const auto d=l.position[i]-h.position[i];
+            d2+=d*d;
+        }
+        if(!(d2>68*68 && d2<106*106)) return;
+        running=true;
+    }
     fixture.observe(*registry,*regions,f,r.generation,MonotonicNs()*1e-9);
     const std::scoped_lock guard(lock);
     if(world==current) published=fixture.report();
