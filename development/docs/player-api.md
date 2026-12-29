@@ -73,6 +73,8 @@ The stock Vive map assigns the grip button to Shout and Sneak Or Jump. A late SK
 
 ## Source and verification
 
+The [proposals for four upstream providers](https://github.com/Vhodnoylogin/vr-interaction-framework/blob/dev/player-slots/development/docs/provider-api-proposals.ru.md) describe optional future contracts. No proposed table or dependency is required for this SDK.
+
 The build uses the published VRIK SDK 0.8.7 with VRIK 0.8.9 and HIGGS 1.10.10 interface 001. PLANCK 0.8.3 may be present. The header SHA-256 pins are in development/tools/build_player.py. The Body Pouches 2 selection, settings and assignment migration derive from the owner's MIT-licensed body-pouches prototype (revision f99aed20f86df49a88558ebeeddd0b46cf5faaea). The BPCH identity and BP2A migration remain local to that module. Player bindings use BSPL and resolve saved FormIDs on load. The classic Body Pouches Autotest suite targets a different plugin.
 
 Use CMake with MSVC and the SKSE source directory containing sksevr/skse64/PluginAPI.h. The VRIK directory contains vrikinterface001.h and the HIGGS directory contains include/higgsinterface001.h. Supply offline dependency directories under DEPS using these revisions.
