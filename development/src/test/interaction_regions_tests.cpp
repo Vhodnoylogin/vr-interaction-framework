@@ -4,6 +4,8 @@
 #include "instances.h"
 #include "zone_geometry.h"
 #include <cmath>
+#include <chrono>
+#include <thread>
 #include <cstdio>
 #include <cstring>
 #include <iostream>
@@ -301,6 +303,63 @@ void RolledBackReleasePreservesRows() {
     CHECK(releasingRegionCount==1 && releasingObservationCount==1); CHECK(releasingPublishStatus==Status::Unauthorized);
     CHECK(f.Copy().size()==1); f.Tick(); CHECK(f.Publish({f.Evaluation()})==Status::Ok); f.State(RegionSpatialState::Dwelling);
 }
+void ExpireIdleSources() {
+    Fixture f;
+    auto spec=f.Spec();
+    std::strcpy(spec.provider,"regions-other");
+    spec.maxContinuityGapSeconds=1;
+    InteractionRegionRecord second{};
+    CHECK(regions.UpsertRegion(f.other,&spec,0,&second)==Status::Ok);
+    auto other=[&] {
+        auto e=f.Evaluation();
+        e.regionId=second.regionId; e.expectedRegionRevision=second.revision;
+        RegionEvaluationFrame frame{sizeof(frame),0,f.epoch,f.save,f.frame,f.time};
+        auto view=View();
+        CHECK(regions.Publish(f.other,&frame,&e,1,&view)==Status::Ok);
+    };
+    for(int i=0;i<4;++i) { f.Tick(); CHECK(f.Publish({f.Evaluation()})==Status::Ok); other(); }
+    auto rows=f.Copy();
+    CHECK(rows.size()==2 && rows[0].state==4 && rows[1].state==4);
+    const auto old=rows[1];
+    // Shared monotonic seconds, independent frame counters. Nobody may refresh
+    // another owner's samples merely by publishing their own.
+    for(int k=0;k<45;++k){f.Tick(1./90); CHECK(f.Publish({f.Evaluation()})==Status::Ok);}
+    rows=f.Copy();
+    CHECK(rows.size()==2 && rows[0].regionId==second.regionId);
+    CHECK(rows[0].state==0 && rows[0].unavailableReason==unsigned(RegionUnavailableReason::Stale));
+    CHECK(rows[0].evaluated.frame==old.evaluated.frame && rows[0].sequence>old.sequence);
+    CHECK(rows[0].dwellElapsedSeconds==0 && rows[0].enteredAtSeconds==0);
+    CHECK(rows[1].state==4 && rows[1].evaluated.frame==f.frame);
+    CHECK(f.Copy()[0].sequence==rows[0].sequence);
+    other(); CHECK(f.Copy()[1].state==unsigned(RegionSpatialState::Inside));
+    // Delay an otherwise consecutive sample. It cannot restore Ready when
+    // another client has already advanced the observation clock past its TTL.
+    const auto delayedFrame=f.frame+1; const auto delayedTime=f.time+.03;
+    f.Tick(.3); CHECK(f.Publish({f.Evaluation()})==Status::Ok);
+    f.frame=delayedFrame; f.time=delayedTime; other();
+    rows=f.Copy();
+    CHECK(rows[1].state==0 && rows[1].unavailableReason==unsigned(RegionUnavailableReason::Stale));
+    f.Tick(.31); other();
+    CHECK(f.Copy()[1].state==unsigned(RegionSpatialState::Inside));
+}
+void NoPublisherClock() {
+    Fixture f;
+    auto spec=f.Spec(); spec.maxSampleAgeSeconds=.03; spec.dwellSeconds=.01;
+    spec.maxContinuityGapSeconds=.5; f.Update(spec);
+    f.Tick(.02); CHECK(f.Publish({f.Evaluation()})==Status::Ok);
+    f.Tick(.02); CHECK(f.Publish({f.Evaluation()})==Status::Ok);
+    auto v=View();
+    RegionObservation row{};
+    CHECK(regions.CopyObservations(f.reader,0,&row,1,&v)==Status::Ok);
+    CHECK(row.state==unsigned(RegionSpatialState::Ready));
+    const auto revision=v.revision;
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    CHECK(regions.CopyObservations(f.reader,revision,&row,1,&v)==Status::Conflict);
+    CHECK(v.revision!=revision);
+    f.Reason(RegionUnavailableReason::Stale);
+    f.Tick(.01); CHECK(f.Publish({f.Evaluation()})==Status::Ok);
+    f.State(RegionSpatialState::Inside);
+}
 void Capacities() {
     Fixture f; auto s=f.Spec(); InteractionRegionRecord record{};
     for(unsigned i=1;i<kMaxInteractionRegions;++i) { std::snprintf(s.key,sizeof(s.key),"region-%u",i); CHECK(regions.UpsertRegion(f.owner,&s,0,&record)==Status::Ok); }
@@ -323,6 +382,7 @@ void Capacities() {
 int main() {
     try {
         GeometryAndHysteresis(); DwellAndDiscontinuities(); InvalidSamplesAndScopes(); RegistrySaveReset(); StandaloneWorldLifecycle(); StockInitialScene(); OwnershipRevisionAndCopies(); IndependentPairsAndLeaseRelease(); ReorderedBatchCommitsTogether(); RolledBackReleasePreservesRows(); Capacities();
+        ExpireIdleSources(); NoPublisherClock();
         std::cout<<"interaction region checks: "<<checks<<" passed\n"; return 0;
     } catch(const std::exception& e) { std::cerr<<e.what()<<'\n'; return 1; }
 }

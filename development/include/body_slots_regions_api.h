@@ -80,7 +80,8 @@ struct RegionsApi {
     // this writer's observations. Invalid/missing/stale samples yield Unavailable.
     Status (BS_CALL *Publish)(std::uint64_t writer, const RegionEvaluationFrame*,
         const RegionEvaluation*, std::uint32_t count, RegionsView*);
-    // Last evaluated evidence only: does not advance time or promise present validity.
+    // Copies never advance dwell. Expiry can advance the view revision and
+    // report Unavailable/Stale without changing the original sample times.
     Status (BS_CALL *CopyObservations)(std::uint64_t reader, std::uint64_t expectedViewRevision,
         RegionObservation*, std::uint32_t capacity, RegionsView*);
 };

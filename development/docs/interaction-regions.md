@@ -59,7 +59,9 @@ The process holds at most 128 definitions and 256 observations total, shared acr
 
 `CopyRegions` and `CopyObservations` accept existing writer or observer leases and return atomic snapshots. `expectedViewRevision=0` requests latest; otherwise it must match exactly. `RegionsView` supplies a monotonically advancing revision/sequence, accepted scope and count. Conflict or insufficient capacity writes the current view but no partial record array, allowing a bounded retry. Other failures preserve outputs. A successful publication returns the total copied-observation count, not only that writer's batch count. Every changed definition/publication/invalidation advances the common revision/sequence; each observation records its publication's sequence.
 
-`CopyObservations` returns **last evaluated evidence**. It has no clock argument, does not expire rows or accumulate dwell, and makes no claim that those samples remain current at copy time. Consumers inspect the copied evaluation/sample times, frame, scope, revision and provenance and obtain fresh provider evidence as needed. They cannot use a polled `Ready` row as a long-lived grant.
+Pass monotonic seconds from the same time origin for all writers in a world. Frame counters remain local to each writer. The service compares the older sample of each pair with the latest accepted evaluation time in that scope. It also adds the elapsed time since receipt to the age at publication, using a steady clock. This second check covers the case where every writer stops publishing. These checks overlap, so their elapsed times are never added to one another.
+
+On publication or a copy, an expired observation becomes `Unavailable` with reason `Stale`. Its original evaluation and source timestamps remain visible. Dwell resets and the next fresh sample must meet the entry threshold again. Expiry is a change to the view, so a copy pinned to the previous revision may return `Conflict`. Acquire the new revision and retry the read. Repeated reads do not advance dwell or signal a physical exit. Clients still check scope, revision and provenance again before an action.
 
 ## Deliberate first-slice limits
 

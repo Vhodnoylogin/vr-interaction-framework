@@ -4,6 +4,7 @@
 #include "zone_geometry.h"
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <limits>
@@ -14,7 +15,13 @@ namespace body_slots::detail {
 namespace {
 constexpr auto kMax = std::numeric_limits<std::uint64_t>::max();
 struct RegionEntry { std::uint64_t owner = 0; InteractionRegionRecord record{}; };
-struct ObservationEntry { std::uint64_t owner = 0; RegionObservation record{}; };
+using Clock = std::chrono::steady_clock;
+struct ObservationEntry {
+    std::uint64_t owner = 0;
+    RegionObservation record{};
+    Clock::time_point received{};
+    double maxAge{};
+};
 struct WriterFrame { std::uint64_t owner = 0, frame = 0; double time = 0; };
 struct RegionsState {
     std::mutex mutex;
@@ -24,6 +31,7 @@ struct RegionsState {
     std::vector<ObservationEntry> pendingObservations;
     std::vector<RegionEvaluation> inputs;
     std::array<WriterFrame, 64> writers{};
+    double horizon = 0;
     std::uint32_t regionCount = 0;
     std::uint64_t epoch = 0, save = 0, revision = 1, sequence = 0, nextId = 1, nextRegionRevision = 1;
 };
@@ -32,7 +40,23 @@ template<class F> Status Guard(F&& f) noexcept { try { return f(); } catch (...)
 bool CanAdvance(const RegionsState& s) { return s.revision < kMax && s.sequence < kMax; }
 void Advance(RegionsState& s) { ++s.revision; ++s.sequence; }
 void ClearObservations(RegionsState& s) {
-    s.observations.clear(); s.pendingObservations.clear(); s.inputs.clear(); s.writers={};
+    s.observations.clear(); s.pendingObservations.clear(); s.inputs.clear(); s.writers={}; s.horizon=0;
+}
+// Source ages include latency before Publish. The receipt clock covers
+// stalled publishers, including when the entire scene stops publishing.
+// Never advance dwell or manufacture an exit on a read.
+bool Expire(ObservationEntry& entry, double horizon, Clock::time_point now, std::uint64_t sequence) {
+    auto& row=entry.record;
+    if(row.state==static_cast<std::uint32_t>(RegionSpatialState::Unavailable)) return false;
+    const auto sample=std::min(row.anchor.source.timeSeconds,row.probe.source.timeSeconds);
+    const auto elapsed=std::chrono::duration<double>(now-entry.received).count();
+    if(horizon-sample<=entry.maxAge && row.evaluated.timeSeconds-sample+elapsed<=entry.maxAge) return false;
+    row.state=static_cast<std::uint32_t>(RegionSpatialState::Unavailable);
+    row.unavailableReason=static_cast<std::uint32_t>(RegionUnavailableReason::Stale);
+    row.enteredAtSeconds=0;
+    row.dwellElapsedSeconds=0;
+    row.sequence=sequence;
+    return true;
 }
 void SyncScope(RegionsState& s) {
     if(s.save && s.save!=CurrentSaveGeneration()) {
@@ -190,6 +214,11 @@ template<class Record, class Entries> Status Copy(std::uint64_t reader, std::uin
     auto status=RuntimeClientIdentity(reader,false,nullptr); if(status!=Status::Ok) return status;
     auto& s=State(); std::lock_guard lock(s.mutex); Prune(s);
     if(RuntimeClientIdentity(reader,false,nullptr)!=Status::Ok) return Status::Unauthorized;
+    if(!CanAdvance(s)) return Status::LimitExceeded;
+    const auto now=Clock::now();
+    bool expired=false;
+    for(auto& entry:s.observations) expired|=Expire(entry,s.horizon,now,s.sequence+1);
+    if(expired) Advance(s);
     const auto count=entries(s,nullptr); *view=View(s,count);
     if(expected && expected!=s.revision) return Status::Conflict;
     if(capacity<count) return Status::BufferTooSmall;
@@ -245,13 +274,18 @@ Status BS_CALL Publish(std::uint64_t writer, const RegionEvaluationFrame* frame,
         auto& next = s.pendingObservations;
         next.clear();
         next.reserve(preserved + count);
+        const auto now=Clock::now();
+        s.horizon=std::max(s.horizon,f.timeSeconds);
+        for(auto& entry:s.observations) Expire(entry,s.horizon,now,s.sequence+1);
         for (const auto& entry : s.observations)
             if (entry.owner != writer) next.push_back(entry);
         for (const auto& sample : input) {
             const RegionObservation* previous=nullptr;
             for (const auto& entry : s.observations)
                 if (entry.owner == writer && SamePair(entry.record, sample)) { previous = &entry.record; break; }
-            next.push_back({writer, Evaluate(Find(s,sample.regionId)->record,f,sample,previous,s.sequence+1)});
+            const auto& region=Find(s,sample.regionId)->record;
+            next.push_back({writer,Evaluate(region,f,sample,previous,s.sequence+1),now,region.spec.maxSampleAgeSeconds});
+            Expire(next.back(),s.horizon,now,s.sequence+1);
         }
         s.observations.swap(next);
         *(previousFrame ? previousFrame : empty)={writer,f.frame,f.timeSeconds}; Advance(s);
