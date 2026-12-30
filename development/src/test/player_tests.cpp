@@ -947,8 +947,38 @@ void controlTests() {
     idle(); press(); fixture::exit();
     CHECK(removals==1 && view.latest.action==A::Draw && view.latest.outcome==R::Waiting);
 }
+// Give the editor parity test the real loader's resolved values. In particular,
+// a missing gesture must inherit and an explicit None must override a default.
+static void printControlRow(const char* id, const ControlMap& map) {
+    std::printf("%s %u %u",id,map.holdMs,map.doubleTapMs);
+    for (const auto& b : {map.grip, map.trigger}) {
+        for (auto c : {b.tap, b.doubleTap, b.hold, b.pull}) {
+            switch (c) {
+            case Command::None: std::printf(" none"); break;
+            case Command::Stow: std::printf(" stow"); break;
+            case Command::Draw: std::printf(" draw"); break;
+            case Command::Equip: std::printf(" equip"); break;
+            case Command::Edit: std::printf(" edit"); break;
+            case Command::Inspect: std::printf(" inspect"); break;
+            default: throw std::runtime_error("unexpected native command in a JSON mapping");
+            }
+        }
+    }
+    std::putchar('\n');
+}
 int main(int argc, char** argv) {
     try {
+        if (argc == 3 && !std::strcmp(argv[1],"--read-controls")) {
+            std::ifstream stream(argv[2], std::ios::binary);
+            CHECK(stream.good());
+            const std::string text((std::istreambuf_iterator<char>(stream)), {});
+            const auto controls=ParseControls(text);
+            const auto lang=controls.language;
+            std::puts(lang==Language::English ? "en" : lang==Language::Russian ? "ru" : "auto");
+            printControlRow("*",controls.defaults);
+            for (const auto& [key,value] : controls.slots) printControlRow(key.c_str(),value);
+            return 0;
+        }
         if (argc == 2 && !std::strcmp(argv[1],"--controls")) {
             controlTests();
             std::printf("PASS %d built-in player control checks\n",checks);

@@ -11,6 +11,27 @@ def check(executable, node):
     subprocess.run([node, Path(__file__).with_name("scene.cjs")], check=True)
     cases = json.loads(subprocess.check_output([node, Path(__file__).with_name("check.cjs"), "--cases"]))
     compare(executable, cases)
+    controls = json.loads(subprocess.check_output([node, Path(__file__).with_name("controls.cjs"), "--cases"]))
+    compare_controls(executable, controls)
+
+
+def compare_controls(executable, cases):
+    with TemporaryDirectory(prefix="vrif-buttons-") as tmp:
+        document = Path(tmp) / "player-controls.json"
+        for i, row in enumerate(cases):
+            document.write_bytes(row["text"].encode("utf-8"))
+            result = subprocess.run([executable, "--read-controls", document], capture_output=True)
+            if not row["valid"]:
+                if result.returncode != 1 or not result.stderr.startswith(b"FAIL "):
+                    raise ValueError(f"controls {i} expected rejection of {row['text'][:100]!r}")
+                continue
+            if result.returncode:
+                raise ValueError(f"controls {i} failed: {result.stderr[:160]!r}")
+            language, *lines = result.stdout.decode("ascii").splitlines()
+            bindings = dict(line.split(" ", 1) for line in lines)
+            if len(bindings) != len(lines) or dict(language=language, bindings=bindings) != row["expected"]:
+                raise ValueError(f"controls {i} had different effective actions or timing")
+    print(f"PASS {len(cases)} controls documents against ParseControls")
 
 
 def compare(executable, cases):

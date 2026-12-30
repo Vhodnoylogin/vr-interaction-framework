@@ -6,6 +6,7 @@ const Slots = (() => {
   const require = (ok,message) => { if (!ok) throw Error(message); };
   const own = (obj,key) => Object.prototype.hasOwnProperty.call(obj,key);
   const object = o => o !== null && typeof o === "object" && !Array.isArray(o);
+  const validId = id => typeof id==="string" && /^[A-Za-z0-9_./-]{1,63}$/.test(id);
   const vector = (v,max) => Array.isArray(v) && v.length===3 && v.every(x=>Number.isFinite(x)&&Math.abs(x)<=max);
   const fit = (v,max) => v.map(x=>Math.max(-max,Math.min(max,Math.round(x*1000)/1000)));
   const defaults = id => ({id,label:id,anchor:"NPC Pelvis [Pelv]",position:[0,0,0],rotation:[0,0,0],
@@ -17,7 +18,7 @@ const Slots = (() => {
     return {version:1,slots:doc.slots.map((row,i)=>{
       const at="Слот "+(i+1)+" · ";
       require(object(row),"Нет объекта слота "+(i+1));
-      require(typeof row.id==="string"&&/^[A-Za-z0-9_./-]{1,63}$/.test(row.id)&&!ids.has(row.id),at+"недопустимый или повторный ID");
+      require(validId(row.id)&&!ids.has(row.id),at+"недопустимый или повторный ID");
       ids.add(row.id);
       const d=defaults(row.id);
       for (const key of Object.keys(row)) require(own(d,key),at+"неизвестное поле "+key);
@@ -33,7 +34,7 @@ const Slots = (() => {
       return v;
     })};
   }
-  function read(text) {
+  function parseDocument(text) {
     require(bytes(text)<=131072,"Файл больше 128 КиБ.");
     const raw=JSON.parse(text);
     // Check original member names too. JSON.parse alone silently keeps the last duplicate.
@@ -48,15 +49,21 @@ const Slots = (() => {
         require(!keys.has(key),"Повторное поле "+key);
         keys.add(key);
         if(key==="version"&&stack.length===1)require(tokens[i+2]==="1","Поле version должно быть целым числом 1.");
+        // JSON.parse turns 1.0 and 1e0 into 1. VRIF requires unsigned integer
+        // tokens for timings. An object keyed by an ID such as holdMs is legal.
+        if((key==="holdMs"||key==="doubleTapMs")&&tokens[i+2]!=="{")
+          require(/^\d+$/.test(tokens[i+2]),key+" должно быть целым числом миллисекунд.");
       }
     }
-    return validate(raw);
+    return raw;
   }
-  function write(doc) {
-    const text=JSON.stringify(validate(doc),null,2)+"\n";
+  function formatDocument(doc) {
+    const text=JSON.stringify(doc,null,2)+"\n";
     require(bytes(text)<=131072,"Экспорт превышает 128 КиБ.");
     return text;
   }
+  const read=text=>validate(parseDocument(text));
+  const write=doc=>formatDocument(validate(doc));
   const plus=(a,b)=>a.map((x,i)=>x+b[i]), minus=(a,b)=>a.map((x,i)=>x-b[i]), mul=(a,s)=>a.map(x=>x*s);
   const dot=(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2], len=a=>Math.hypot(...a);
   const cross=(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]];
@@ -88,5 +95,5 @@ const Slots = (() => {
       compatible:(item.slot.hand==="both"||v.slot.hand==="both"||v.slot.hand===item.slot.hand)&&v.slot.accepts.some(k=>item.slot.accepts.includes(k))
     })).filter(x=>x.depth>=0).sort((a,b)=>b.depth-a.depth);
   }
-  return {types,defaults,validate,read,write,frame,place,overlaps,plus,minus,mul,dot,cross,len,rot,trans,fit};
+  return {types,defaults,validate,validId,read,write,parseDocument,formatDocument,frame,place,overlaps,plus,minus,mul,dot,cross,len,rot,trans,fit};
 })();
