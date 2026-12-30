@@ -1,8 +1,8 @@
 {
   "id": "vrif-player-slots",
   "name": "VRIF Player Slots",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "apiVersion": 1,
   "entry": "index.html",
-  "description": "Настройка слотов игрока VRIF, примерка сфер и экспорт player-slots.json."
+  "description": "Примерка слотов VRIF, восемь жестов Grip и Trigger для каждого слота и общий ZIP для MO2."
 }

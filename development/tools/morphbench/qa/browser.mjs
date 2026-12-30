@@ -59,9 +59,9 @@ try {
   await main('document.querySelector("#addon-tab-vrif-player-slots").click()');
   const ctx=await waitFor(async()=>{for(const c of contexts){try{if(await ev('!!document.querySelector("#loadRig")',c))return c}catch{}}});
   child=expr=>ev(expr,ctx);
-  const file=async(id,input)=>{
+  const file=async(id,...inputs)=>{
     const {objectId}=await ev('document.getElementById('+JSON.stringify(id)+')',ctx,false);
-    await call('DOM.setFileInputFiles',{objectId,files:[path.resolve(input)]},ctx[0]);
+    await call('DOM.setFileInputFiles',{objectId,files:inputs.map(f=>path.resolve(f))},ctx[0]);
   };
   await waitFor(()=>child('!document.querySelector("#refresh").disabled'));
   const host=await child('MorphbenchAddon.connect()');
@@ -89,10 +89,24 @@ try {
   await set('radius','60');assert.equal(await child('document.querySelector("#radius").valueAsNumber'),8);
   await set('id','waist.right');assert.equal(await child('document.querySelector("#id").value'),'waist.left');
   await set('position0','-12.5');await set('rotation2','90');await set('regionCenter0','2');
+  const ownActions={grip:{tap:"inspect",doubleTap:"equip",hold:"draw",pull:"equip"},
+    trigger:{tap:"stow",doubleTap:"inspect",hold:"edit",pull:"inspect"},holdMs:725,doubleTapMs:275};
+  await click('#actionsTab');
+  for(const button of ['grip','trigger'])for(const [key,value] of Object.entries(ownActions[button]))
+    await set(button+"-"+key,value);
+  for(const key of ['holdMs','doubleTapMs'])await set(key,String(ownActions[key]));
+  assert.equal(await text('#assigned'),'Назначено 8 из 8');
+  await click('#copy');await click('#resetActions');assert.equal(await text('#assigned'),'Назначено 3 из 8');
+  await click('#undo');assert.equal(await text('#assigned'),'Назначено 8 из 8');
+  await click('#undo');assert.equal(await child('document.querySelector("#select").length'),4);
+  await screen('actions');
   await click('#save');await waitFor(async()=>(await text('#notice')).includes('Черновик'));
   const data=await child('MorphbenchAddon.request("state.get")');
-  assert.equal(data.value.slots[0].position[0],-12.5);assert.equal(data.value.slots[0].rotation[2],90);
-  assert.equal(data.value.slots[0].regionCenter[0],2);
+  assert.equal(data.value.layout.slots[0].position[0],-12.5);assert.equal(data.value.layout.slots[0].rotation[2],90);
+  assert.equal(data.value.layout.slots[0].regionCenter[0],2);
+  assert.equal(data.value.version,2);
+  assert.deepEqual(data.value.controls.slots,{'waist.left':ownActions});
+  await click('#layoutTab');
   await click('#export');await waitFor(async()=>(await text('#notice')).includes('Нажмите'));
   async function download(name) {
     await waitFor(()=>main('document.querySelector(".addon-export-controls")?.textContent.includes('+JSON.stringify(name)+')'));
@@ -104,11 +118,16 @@ try {
   }
   await screen('edited');
   const result=await download('player-slots.json');
-  assert.deepEqual(JSON.parse(result),data.value);
+  assert.deepEqual(JSON.parse(result),data.value.layout);
+  await click('#exportControls');
+  assert.deepEqual(JSON.parse(await download('player-controls.json')),data.value.controls);
   await click('#zip');
   await download('VRIF-Player-Slots.zip');
-  await file('file',path.join(test,'player-slots.json'));
+  await click('#actionsTab');await click('#resetActions');
+  await file('file',path.join(test,'player-controls.json'),path.join(test,'player-slots.json'));
   await waitFor(async()=>(await text('#notice')).includes('Открыт'));
+  assert.equal(await text('#assigned'),'Назначено 8 из 8');
+  await click('#layoutTab');
   assert.equal(await child('document.querySelector("#regionCenter0").valueAsNumber'),2);
   await set('anchor','NPC L Hand [LHnd]');
   for(const k of ['position0','position1','position2','regionCenter0'])await set(k,'0');

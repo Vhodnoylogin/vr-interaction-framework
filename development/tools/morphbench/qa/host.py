@@ -6,6 +6,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
+import zipfile
 
 root = Path(__file__).resolve().parents[1]
 home = Path(sys.executable).resolve().parents[2]
@@ -22,13 +24,8 @@ def main():
     cli.add_argument("slots", type=Path, help="VRIF's four-slot sample player-slots.json")
     cli.add_argument("--out", required=True, type=Path, help="New private test output directory")
     cli.add_argument("--archive", type=Path, help="ZIP created by pack.py")
-    cli.add_argument("--chrome", type=Path, help="Chromium executable (defaults to Chrome or Chromium on PATH)")
+    cli.add_argument("--chrome", type=Path, help="Opt in to the separate automated Chromium fixture instead of manual testing")
     args = cli.parse_args()
-    if not args.chrome:
-        chrome = shutil.which("chrome") or shutil.which("chromium")
-        if not chrome:
-            cli.error("Pass --chrome PATH or add a Chromium browser to PATH")
-        args.chrome = Path(chrome)
     output = args.out.resolve()
     output.mkdir()
     archive = args.archive
@@ -49,16 +46,28 @@ def main():
         addons = bench.addons(rescan=True)
         assert not addons["discoveryErrors"] and len(addons["addons"]) == 1
         assert addons["addons"][0]["id"] == "vrif-player-slots" and addons["addons"][0]["enabled"]
+        metadata = json.loads((root / "addon/addon.json").read_bytes())
+        assert addons["addons"][0]["version"] == metadata["version"]
         server = WebServer(bench, host="127.0.0.1", port=0, journal=Journal()).start()
         try:
+            if not args.chrome:
+                # Use an existing built-in browser. The host never opens a browser
+                # or writes into the user's installed plugins or preset directories.
+                print("MorphBench", metadata["id"], metadata["version"], server.url, flush=True)
+                finish = output / "stop"
+                deadline = time.monotonic() + 1800
+                while not finish.exists() and time.monotonic() < deadline:
+                    time.sleep(0.25)
+                return
             subprocess.run(["node", str(root / "qa/browser.mjs"), server.url, str(temp), str(args.chrome.resolve()),
                             str(args.slots.resolve()), str(output)], cwd=root, timeout=90, check=True)
         finally:
             server.stop()
-    import zipfile
     with zipfile.ZipFile(output / "VRIF-Player-Slots.zip") as z:
-        assert z.namelist() == ["SKSE/Plugins/BodySlots/player-slots.json"]
-        assert z.read(z.namelist()[0]) == (output / "player-slots.json").read_bytes()
+        paths = ["SKSE/Plugins/BodySlots/" + name for name in ("player-slots.json", "player-controls.json")]
+        assert sorted(z.namelist()) == sorted(paths)
+        for path in paths:
+            assert z.read(path) == (output / Path(path).name).read_bytes()
     assert len(json.loads((output / "player-slots.json").read_bytes())["slots"]) == 4
     print("Exported settings match the MO2 archive.")
 

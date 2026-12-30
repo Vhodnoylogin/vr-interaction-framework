@@ -4,19 +4,37 @@
 <title>VRIF Player Slots</title>
 <link rel="stylesheet" href="style.css">
 <script src="/web/addon-sdk.js" defer></script><script src="slots.js" defer></script>
+<script src="controls.js" defer></script><script src="actions.js" defer></script>
 <script src="scene.js" defer></script><script src="view.js" defer></script><script src="editor.js" defer></script>
 </head><body>
 <header>
- <div class="row"><strong>Слоты игрока</strong><span id="count"></span><span class="space"></span>
- <button id="open">Открыть JSON</button><button id="export" class="primary">Экспорт</button>
- <input id="file" type="file" accept=".json" hidden></div>
+ <div class="row filebar"><strong>Слоты игрока</strong><span id="count"></span><span class="space"></span>
+  <button id="open" title="Выберите player-slots.json, player-controls.json или оба файла">Открыть JSON</button>
+  <button id="zip" class="primary" title="Слоты и действия в одном архиве" disabled>ZIP для MO2</button>
+  <input id="file" type="file" accept=".json" multiple hidden>
+ </div>
  <div class="row sub"><span id="source">Подключение к сцене…</span>
- <span class="space"></span><button id="loadRig" disabled title="Выбрать файл *.anchors.json от export_anchors.py">Кости…</button>
- <button id="refresh" disabled title="Прочитать сцену заново">Обновить</button>
- <input id="rig" type="file" accept=".json" hidden></div>
+  <span class="space"></span><button id="loadRig" disabled title="Выбрать файл *.anchors.json от export_anchors.py">Кости…</button>
+  <button id="refresh" disabled title="Прочитать сцену заново">Обновить</button>
+  <input id="rig" type="file" accept=".json" hidden>
+ </div>
 </header>
 <div id="notice" role="status" hidden></div>
-<main>
+<div id="picker">
+ <div class="row slotbar"><select id="select" aria-label="Слот"></select><button id="add">+ Слот</button>
+  <button id="copy" title="Копировать положение и действия">Копия</button><button id="remove" class="delete">Удалить</button></div>
+ <div id="empty" hidden>
+  <strong>С чего начать</strong>
+  <p>Откройте player-slots.json и player-controls.json вместе или добавьте свой слот.</p>
+  <button id="start" hidden>Загрузить 4 слота VRIF</button>
+  <template id="starter"></template>
+ </div>
+ <div id="tabs" role="group" aria-label="Редактирование слота" hidden>
+  <button id="layoutTab" aria-controls="fields" aria-pressed="true">Положение</button>
+  <button id="actionsTab" aria-controls="actions" aria-pressed="false">Действия</button>
+ </div>
+</div>
+<main id="workspace" hidden>
  <section id="viewport">
   <div class="viewbox">
    <canvas id="canvas" aria-label="Слоты в системе координат модели"></canvas>
@@ -31,9 +49,6 @@
   <div id="contact" aria-live="polite"></div>
  </section>
  <section id="controls">
-  <div class="row"><select id="select" aria-label="Слот"></select><button id="add">+ Слот</button><button id="copy">Копия</button>
-   <button id="remove" class="delete">Удалить</button></div>
-  <div id="empty">Откройте player-slots.json или добавьте слот.</div>
   <div id="fields">
    <div class="row name"><input id="label" aria-label="Подпись" placeholder="Название">
     <label><input id="enabled" type="checkbox"> Включён</label>
@@ -44,14 +59,47 @@
    <div class="line"><label for="radius">Радиус</label><div class="row"><input type="range" id="range" min="1" max="50" step="0.1"><input id="radius" type="number" min="1" max="50" step="any"></div></div>
    <fieldset><legend>Предметы</legend><div id="types"></div></fieldset>
   </div>
-  <div class="row footer"><button id="undo">Отменить</button><button id="redo">Вернуть</button><span class="space"></span>
-    <button id="save">Запомнить</button><button id="zip" title="Готовая структура SKSE/Plugins/BodySlots для MO2">ZIP для MO2</button></div>
+  <div id="actions" hidden>
+   <div class="row action-info"><span id="actionId"></span><span class="space"></span>
+    <button id="resetActions" title="Убрать все изменения действий и времени этого слота">Сбросить к общим</button>
+   </div>
+   <div id="bindings" role="group" aria-label="Восемь жестов">
+    <span>Жест</span><strong>Grip</strong><strong>Trigger</strong>
+   </div>
+   <div class="timers">
+    <label>Удержание, мс<input type="number" id="holdMs" step="1" min="1" max="15000"></label>
+    <label>Двойное нажатие, мс<input type="number" id="doubleTapMs" step="1" min="1" max="15000"></label>
+   </div>
+   <div class="sub" id="timingHint"></div>
+   <div class="row sub legend"><span class="dot"></span>Своё назначение<span class="space"></span>
+    <span id="assigned"></span></div>
+  </div>
  </section>
 </main>
+<footer>
+ <div class="row footer"><button id="undo">Отменить</button><button id="redo">Вернуть</button><span class="space"></span>
+  <button id="save" disabled title="Сохранить слоты и действия в этой вкладке MorphBench">Запомнить</button></div>
+ <div class="row separate sub"><span>Скачать отдельно</span>
+  <button id="export" title="player-slots.json" disabled>Слоты JSON</button>
+  <button id="exportControls" title="player-controls.json" disabled>Действия JSON</button>
+ </div>
+</footer>
+<details id="paste"><summary>Вставить JSON</summary>
+ <p>Вставьте содержимое одного или двух файлов. Назначения сопоставляются по ID.</p>
+ <label>Слоты<textarea id="layoutText" rows="3" spellcheck="false" placeholder="player-slots.json"></textarea></label>
+ <label>Действия<textarea id="controlsText" rows="3" spellcheck="false" placeholder="player-controls.json"></textarea></label>
+ <button id="applyText">Применить JSON</button>
+</details>
+<details><summary>Как работают действия</summary>
+<p>Нажмите кнопку внутри сферы. Для вытягивания выведите руку из сферы до срабатывания удержания. Если назначено двойное нажатие, одиночное ждёт второго. Время считают с момента отпускания до следующего нажатия.</p>
+<p>«Проверить» показывает содержимое слота. «Убрать» сохраняет экипировку. «Экипировать» берёт оружие, щит или факел. «Достать» поддерживает и физическую передачу предмета через HIGGS, поэтому доступно только при удержании или вытягивании Grip.</p>
+<p>«Править слот» позволяет переместить его через 1,5 с и сбросить через 3 с. Эти пороги фиксированы. «Без действия» отключает жест. Отпускание предмета HIGGS в слоте обрабатывается отдельно.</p>
+<p>Цветом отмечены собственные настройки. Выберите «Как у всех» или очистите поле времени, чтобы вернуть общее значение. «Сбросить к общим» действует только на выбранный слот.</p>
+</details>
 <details><summary>Как примерять и сохранять</summary>
 <p>Точка — позиция слота. Кольцо — проекция сферы захвата. Внутренний ромб отмечает её центр. Перетаскивайте точку или ромб. Если они совпали, удерживайте Shift для смещения центра. Тяните фон для поворота, используйте колесо для масштаба. Двойной щелчок показывает все слоты.</p>
 <p>Позиция задаётся в координатах кости. Смещение центра задано в осях слота. Повороты X, Y, Z в градусах, матрица Rz·Ry·Rx. Все длины в единицах Skyrim.</p>
 <p>Для примерки выберите скелет в MorphBench. Если доступна кнопка «Кости…», можно дополнить узлы файлом *.anchors.json от export_anchors.py по тому же NIF. Сверьте имя и хеш. При отсутствии привязки примерка этого слота недоступна. Меш показан по видимым в просмотрщике формам. Пересечение сфер не подтверждает срабатывание в игре.</p>
-<p>«Запомнить» сохраняет черновик в этом просмотрщике. «Экспорт» готовит player-slots.json. Нажмите кнопку скачивания хоста после последней правки. В архиве для MO2 тот же файл лежит в SKSE/Plugins/BodySlots.</p>
+<p>«Запомнить» сохраняет оба файла в черновике этой вкладки MorphBench. «ZIP для MO2» готовит архив с player-slots.json и player-controls.json в SKSE/Plugins/BodySlots. Нажмите «Скачать» в MorphBench. Установите архив после VRIF Player Slots 0.4.0-alpha.1 или новее. Для старой версии экспортируйте только «Слоты JSON».</p>
 </details>
 </body></html>

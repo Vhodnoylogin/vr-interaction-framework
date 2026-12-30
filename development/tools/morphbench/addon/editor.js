@@ -1,21 +1,40 @@
 "use strict";
 (() => {
   const $=id=>document.getElementById(id), sdk=window.MorphbenchAddon;
-  let cfg={version:1,slots:[]},index=0,bones=new Map(),meshes=[],supplement,scene,reader,connection,timer;
-  let pending=false,timeline=[{data:JSON.stringify(cfg),index}],cursor=0;
-  const current=()=>cfg.slots[index];
+  let project=SlotProject.empty(),index=0,bones=new Map(),meshes=[],supplement,scene,reader,connection,timer;
+  let pending=false,revision=0,actions=false,timeline=[{data:JSON.stringify(project),index}],cursor=0;
+  const current=()=>project.layout.slots[index];
   const note=(msg="",error=false)=>{const p=$("notice");p.textContent=msg;p.hidden=!msg;p.dataset.error=String(error)};
   const task=fn=>async()=>{try{await fn()}catch(e){note(e.message||String(e),true)}};
+  const can=key=>!!connection?.capabilities.includes(key);
   const choose=(i)=>{index=i;timeline[cursor].index=i;render()};
   const view=slotView($("canvas"),(k,v)=>{if(!current())return;current()[k]=v;fields();preview()},choose,()=>record());
   const typeNames=["Оружие","Щит","Факел","Зелья","Еда","Инструмент","Прочее"];
-  function preview(reset=false){view.set(cfg.slots,index,bones,meshes,reset)}
+  function preview(reset=false){view.set(project.layout.slots,index,bones,meshes,reset)}
   const vectors=[["position","Позиция",200],["rotation","Углы, °",360],["regionCenter","Центр",100]];
   const scalar=["label","id","anchor","hand","enabled","radius"];
+  const showActions=actionPanel(update=>{
+    if(!current())return;
+    try{
+      project.controls=update(project.controls,current().id);
+      record();
+    }catch(e){showActions(project.controls,current());note(e.message,true)}
+  });
+  function pane(show){
+    actions=show;
+    $("workspace").classList.toggle("show-actions",show);
+    $("layoutTab").setAttribute("aria-pressed",String(!show));
+    $("actionsTab").setAttribute("aria-pressed",String(show));
+    $("fields").hidden=show;
+    $("actions").hidden=!show;
+    fields();
+  }
+  $("layoutTab").onclick=()=>pane(false);
+  $("actionsTab").onclick=()=>pane(true);
   function fields() {
     const row=current();
-    $("fields").hidden=!row;$("empty").hidden=!!row;
     if(!row)return;
+    if(actions){showActions(project.controls,row);return;}
     for(const key of scalar) {
       const e=$(key);
       if(key==="enabled")e.checked=row[key];else e.value=row[key];
@@ -26,9 +45,11 @@
     for(const el of $("types").querySelectorAll("input"))el.checked=row.accepts.includes(el.value);
   }
   function render(reset=false){
-    const all=cfg.slots;
+    const all=project.layout.slots;
     index=Math.max(0,Math.min(index,all.length-1));
     $("count").textContent=all.length+" / 48";
+    $("empty").hidden=!!all.length;
+    $("workspace").hidden=$("tabs").hidden=!all.length;
     $("select").replaceChildren(...all.map((v,i)=>new Option((i+1)+" · "+v.label+(v.enabled?"":"  ○"),String(i))));
     $("select").selectedIndex=index;
     $("undo").disabled=cursor<=0;$("redo").disabled=cursor>=timeline.length-1;
@@ -36,21 +57,33 @@
     $("remove").disabled=$("select").disabled=$("focus").disabled=!all.length;
     fields();preview(reset);
   }
+  function changed(){
+    revision++;
+    if(!pending){note();return;}
+    pending=false;
+    if(can("exports.cancel"))sdk.request("exports.cancel",{}).catch(()=>note("Подготовьте экспорт заново.",true));
+    note("После изменений подготовьте экспорт заново.");
+  }
   function record(reset=false) {
-    const data=JSON.stringify(cfg);
+    const data=JSON.stringify(project);
     if(timeline[cursor].data!==data) {
       timeline.splice(cursor+1);timeline.push({data,index});
       if(timeline.length>64)timeline.shift();
       cursor=timeline.length-1;
-      note(pending?"После изменений подготовьте экспорт заново.":"");
+      changed();
     }
     render(reset);
   }
   function change(key,val){
     if(!current())return;
+    if(key==="id"){
+      try{project=SlotProject.rename(project,index,val);record()}
+      catch(e){fields();note(e.message,true)}
+      return;
+    }
     const old=current()[key];
     current()[key]=val;
-    try{Slots.validate(cfg);record()}catch(e){current()[key]=old;fields();note(e.message,true)}
+    try{Slots.validate(project.layout);record()}catch(e){current()[key]=old;fields();note(e.message,true)}
   }
   for (const [key,title,limit]of vectors) {
     const row=document.createElement("div"),name=document.createElement("span"),inputs=document.createElement("div");
@@ -74,34 +107,62 @@
   });
   $("select").onchange=()=>choose($("select").selectedIndex);
   function append(copy) {
-    if(cfg.slots.length>=48)return;
-    let i=1;while(cfg.slots.some(x=>x.id==="slot."+i))i++;
+    if(project.layout.slots.length>=48)return;
+    let i=1;while(project.layout.slots.some(x=>x.id==="slot."+i))i++;
     const id="slot."+i;
     const row=copy?{...structuredClone(current()),id,label:id}:Slots.defaults(id);
     if(!copy&&!bones.has(row.anchor)&&bones.has("NPC Spine2 [Spn2]"))row.anchor="NPC Spine2 [Spn2]";
-    cfg.slots.push(row);index=cfg.slots.length-1;record(true);
+    project=SlotProject.append(project,row,copy?current().id:null);
+    index=project.layout.slots.length-1;
+    if(!copy)pane(false);
+    record(true);
   }
   $("add").onclick=()=>append(false);$("copy").onclick=()=>append(true);
-  $("remove").onclick=()=>{cfg.slots.splice(index,1);record(true)};
+  $("remove").onclick=()=>{if(current()){project=SlotProject.remove(project,index);record(true)}};
   function history(step){
     if(!timeline[cursor+step])return;
-    cursor+=step;cfg=JSON.parse(timeline[cursor].data);index=timeline[cursor].index;render(true);
-    note(pending?"Проверьте подготовленный экспорт после отмены.":"");
+    cursor+=step;project=JSON.parse(timeline[cursor].data);index=timeline[cursor].index;
+    changed();render(true);
   }
   $("undo").onclick=()=>history(-1);$("redo").onclick=()=>history(1);
+  function importDocuments(texts,description){
+    const previous=current()?.id;
+    const next=SlotProject.load(project,texts);
+    const dropped=Object.keys(project.controls.slots).filter(id=>!next.layout.slots.some(s=>s.id===id));
+    const newLayout=next.layout!==project.layout;
+    project=next;
+    index=Math.max(0,project.layout.slots.findIndex(s=>s.id===previous));
+    if(!newLayout && current())pane(true);
+    record(newLayout);
+    note(description+(dropped.length?" Без совпадения по ID — "+dropped.length+". Доступна отмена.":""));
+  }
+  const starter=$("starter").content.textContent.trim();
+  $("start").hidden=!starter;
+  $("start").onclick=task(()=>importDocuments([starter],"Загружены стандартные слоты VRIF."));
+  $("applyText").onclick=task(()=>{
+    const boxes=[$("layoutText"),$("controlsText")];
+    const texts=boxes.map(input=>input.value).filter(text=>text.trim());
+    importDocuments(texts,"JSON применён.");
+    boxes.forEach(input=>input.value="");
+    $("paste").open=false;
+  });
   function fileButton(id,input,limit,load) {
     $(id).onclick=()=>$(input).click();
     $(input).onchange=task(async()=>{
-      const f=$(input).files[0];$(input).value="";
-      if(!f)return;
-      if(f.size>limit)throw Error("Файл слишком большой.");
-      const raw=new TextDecoder("utf-8",{fatal:true}).decode(await f.arrayBuffer());
-      load(raw,f.name);
+      const files=Array.from($(input).files);$(input).value="";
+      if(!files.length)return;
+      if(files.length>($(input).multiple?2:1))throw Error("Откройте один файл или пару JSON.");
+      const start=revision;
+      const texts=await Promise.all(files.map(async f=>{
+        if(f.size>limit)throw Error("Файл "+f.name+" слишком большой.");
+        return new TextDecoder("utf-8",{fatal:true}).decode(await f.arrayBuffer());
+      }));
+      if(start!==revision)throw Error("За время загрузки слоты изменились. Откройте файл ещё раз.");
+      load(texts,files.map(f=>f.name));
     });
   }
-  fileButton("open","file",131072,(text,name)=>{
-    const next=Slots.read(text);cfg=next;index=0;record(true);
-    note("Открыт "+name+(pending?". Подготовьте экспорт заново.":""));
+  fileButton("open","file",131072,(texts,names)=>{
+    importDocuments(texts,(names.length>1?"Открыты ":"Открыт ")+names.join(", ")+".");
   });
   function bind(reset=true) {
     let rig=scene;
@@ -122,7 +183,7 @@
     $("bones").replaceChildren(...entries.map(k=>new Option(bones.has(k)?"":"нет матрицы",k)));
     preview(reset);
   }
-  fileButton("loadRig","rig",4194304,(text)=>{
+  fileButton("loadRig","rig",4194304,([text])=>{
     const doc=JSON.parse(text);
     SlotScene.supplement(scene,doc);
     supplement=doc;
@@ -156,25 +217,42 @@
   }
   $("refresh").onclick=task(async()=>{supplement=null;note();invalidate();await refresh(true)});
   $("save").onclick=task(async()=>{
-    const value=Slots.validate(cfg);
-    await sdk.request("state.set",{value});note("Черновик сохранён в MorphBench.");
+    const value=SlotProject.draft(project),start=revision;
+    await sdk.request("state.set",{value});
+    note(start===revision?"Черновик слотов и действий сохранён в MorphBench.":"Сохранена предыдущая версия. Запомните новые изменения.");
   });
-  async function output(zip){
-    const text=Slots.write(cfg),filename="player-slots.json";
-    if(zip)await sdk.request("exports.prepareZip",{filename:"VRIF-Player-Slots.zip",entries:[
-      {path:"SKSE/Plugins/BodySlots/"+filename,data:new TextEncoder().encode(text).buffer}]});
-    else await sdk.request("exports.prepare",{filename,format:"json",text});
-    pending=true;note("Нажмите «Скачать» в панели MorphBench. После правок подготовьте файл заново.");
+  function exportButtons(busy=false){
+    $("zip").disabled=busy || !can("exports.prepareZip");
+    $("export").disabled=$("exportControls").disabled=busy || !can("exports.prepare");
   }
-  $("export").onclick=task(()=>output(false));$("zip").onclick=task(()=>output(true));
+  async function output(filename){
+    const start=revision;
+    exportButtons(true);
+    try{
+      if(filename){
+        const text=SlotProject.files(project)[filename];
+        await sdk.request("exports.prepare",{filename,format:"json",text});
+      }else await sdk.request("exports.prepareZip",SlotProject.archive(project));
+      pending=true;
+      if(start!==revision){
+        if(can("exports.cancel")){await sdk.request("exports.cancel",{});pending=false;}
+        note("Слоты изменились. Подготовьте экспорт заново.",true);
+        return;
+      }
+      note("Нажмите «Скачать» в MorphBench. "+(filename || "В ZIP войдут слоты и действия."));
+    }finally{exportButtons()}
+  }
+  $("export").onclick=task(()=>output("player-slots.json"));
+  $("exportControls").onclick=task(()=>output("player-controls.json"));
+  $("zip").onclick=task(()=>output());
   render(true);
   task(async()=>{
     connection=await sdk.connect();
-    const can=k=>connection.capabilities.includes(k);
-    $("save").disabled=!can("state.set");$("zip").disabled=!can("exports.prepareZip");$("export").disabled=!can("exports.prepare");
+    $("save").disabled=!can("state.set");
+    exportButtons();
     if(can("state.get")) {
       const {value}=await sdk.request("state.get");
-      if(value&&timeline.length===1)try{cfg=Slots.validate(value);timeline=[{data:JSON.stringify(cfg),index}];render(true)}
+      if(value&&revision===0)try{project=SlotProject.restore(value);timeline=[{data:JSON.stringify(project),index}];render(true)}
       catch{note("Формат черновика не поддерживается. Импортируйте JSON.",true)}
     }
     reader=SlotScene.reader(sdk,connection.capabilities);
@@ -185,6 +263,7 @@
       timer=setTimeout(task(()=>refresh(false)),160);
     });
     sdk.on("exports.requested",()=>{pending=false;note("Браузеру передан запрос на скачивание.")});
+    sdk.on("exports.expired",()=>{pending=false;note("Истёк срок скачивания. Подготовьте файл заново.")});
     await refresh(true);
   })();
 })();
