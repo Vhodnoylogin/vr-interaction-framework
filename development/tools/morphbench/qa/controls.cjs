@@ -145,8 +145,26 @@ async function fileSelection(){
   await assert.rejects(read([new File([" ".repeat(131073)],fileNames[1])],initial),/слишком большой/);
   await assert.rejects(read([...files,files[0]],initial),/пару JSON/);
   assert.equal(JSON.stringify(initial),snapshot);
+  const exported=process.argv.indexOf("--exports");
+  if(exported<0)return;
+  const directory=process.argv[exported+1];
+  const actual=fileNames.map(name=>new File([fs.readFileSync(path.join(directory,name))],name));
+  const again=P.files(await read(actual.slice().reverse()));
+  for(const file of actual)
+    assert.deepEqual(Buffer.from(again[file.name]),Buffer.from(await file.arrayBuffer()),file.name+" changed on reimport");
+  const value=C.read(again[fileNames[1]]);
+  const slots=S.read(again[fileNames[0]]).slots;
+  const identity=S.frame([[1,0,0,0],[0,1,0,0],[0,0,1,0],[0,0,0,1]]);
+  return {
+    controls:{text:again[fileNames[1]],valid:true,expected:expected(value)},
+    layout:{text:again[fileNames[0]],valid:true,expected:slots.map(s=>{
+      const {center,radius}=S.place(s,identity);
+      return [s.id,...center,radius];
+    })}
+  };
 }
-fileSelection().then(()=>{
+fileSelection().then(exported=>{
+  if(exported){process.stdout.write(JSON.stringify(exported));return;}
   if(process.argv.includes("--cases"))process.stdout.write(JSON.stringify(rows));
   else console.log(rows.length+" controls cases, 8 gestures, inheritance, IDs, drafts, paired import and MO2 ZIP OK");
 }).catch(e=>{console.error(e);process.exitCode=1});

@@ -1,13 +1,32 @@
-"""Compare editor validation and geometry against the actual game configuration loader."""
+"""Compare MorphBench settings with the actual game configuration loader."""
 from pathlib import Path
 from tempfile import TemporaryDirectory
+import argparse
 import json
 import math
 import subprocess
-import sys
+import zipfile
 
 
-def check(executable, node):
+def verify_archive(directory):
+    names = ["player-slots.json", "player-controls.json"]
+    prefix = "SKSE/Plugins/BodySlots/"
+    with zipfile.ZipFile(directory / "VRIF-Player-Slots.zip") as z:
+        if sorted(z.namelist()) != sorted(prefix + f for f in names):
+            raise ValueError("Expected only the layout and controls files")
+        for name in names:
+            if z.read(prefix + name) != (directory / name).read_bytes():
+                raise ValueError(f"MO2 ZIP and {name} differ")
+
+
+def check(executable, node, exports=None):
+    if exports:
+        verify_archive(exports)
+        pair = json.loads(subprocess.check_output([node, Path(__file__).with_name("controls.cjs"), "--exports", exports]))
+        compare(executable, [pair["layout"]])
+        compare_controls(executable, [pair["controls"]])
+        print("PASS MorphBench downloads, ZIP, paired reimport and native loader")
+        return
     subprocess.run([node, Path(__file__).with_name("scene.cjs")], check=True)
     cases = json.loads(subprocess.check_output([node, Path(__file__).with_name("check.cjs"), "--cases"]))
     compare(executable, cases)
@@ -61,4 +80,9 @@ def compare(executable, cases):
 
 
 if __name__ == "__main__":
-    check(Path(sys.argv[1]).resolve(), sys.argv[2] if len(sys.argv) > 2 else "node")
+    cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument("executable", type=Path, help="VRIF player_tests")
+    cli.add_argument("node", nargs="?", default="node", help="Node.js 24 or newer")
+    cli.add_argument("--exports", type=Path, help="Verify three downloads from the same editor snapshot")
+    args = cli.parse_args()
+    check(args.executable.resolve(), args.node, args.exports)

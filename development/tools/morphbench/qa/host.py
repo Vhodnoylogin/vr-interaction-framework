@@ -7,10 +7,12 @@ import subprocess
 import sys
 import tempfile
 import time
-import zipfile
 
 root = Path(__file__).resolve().parents[1]
 home = Path(sys.executable).resolve().parents[2]
+sys.path.insert(0, str(root / "qa"))
+from native import verify_archive
+
 sys.path.insert(0, str(home / "app"))
 from morphbench import Config, MorphBench
 from morphbench.gui.serve import WebServer
@@ -63,11 +65,7 @@ def main():
                             str(args.slots.resolve()), str(output)], cwd=root, timeout=90, check=True)
         finally:
             server.stop()
-    with zipfile.ZipFile(output / "VRIF-Player-Slots.zip") as z:
-        paths = ["SKSE/Plugins/BodySlots/" + name for name in ("player-slots.json", "player-controls.json")]
-        assert sorted(z.namelist()) == sorted(paths)
-        for path in paths:
-            assert z.read(path) == (output / Path(path).name).read_bytes()
+    verify_archive(output)
     assert len(json.loads((output / "player-slots.json").read_bytes())["slots"]) == 4
     print("Exported settings match the MO2 archive.")
 
