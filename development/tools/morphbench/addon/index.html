@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="ru"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VRIF Player Slots</title>
+<link rel="stylesheet" href="style.css">
+<script src="/web/addon-sdk.js" defer></script><script src="slots.js" defer></script>
+<script src="scene.js" defer></script><script src="view.js" defer></script><script src="editor.js" defer></script>
+</head><body>
+<header>
+ <div class="row"><strong>Слоты игрока</strong><span id="count"></span><span class="space"></span>
+ <button id="open">Открыть JSON</button><button id="export" class="primary">Экспорт</button>
+ <input id="file" type="file" accept=".json" hidden></div>
+ <div class="row sub"><span id="source">Подключение к сцене…</span>
+ <span class="space"></span><button id="loadRig" disabled title="Выбрать файл *.anchors.json от export_anchors.py">Кости…</button>
+ <button id="refresh" disabled title="Прочитать сцену заново">Обновить</button>
+ <input id="rig" type="file" accept=".json" hidden></div>
+</header>
+<div id="notice" role="status" hidden></div>
+<main>
+ <section id="viewport">
+  <div class="viewbox">
+   <canvas id="canvas" aria-label="Слоты в системе координат модели"></canvas>
+   <div class="views row"><button data-view="front">Спереди</button><button data-view="side">Сбоку</button><button data-view="top">Сверху</button>
+    <button id="focus">К слоту</button><button id="fit">Все</button></div>
+   <div id="hint"></div>
+  </div>
+  <div class="row sub"><span id="place"></span><span class="space"></span>
+   <label><input type="checkbox" id="skin" checked> Меш</label>
+   <label><input type="checkbox" id="others" checked> Соседи</label></div>
+  <div id="sceneWarning" role="status" hidden></div>
+  <div id="contact" aria-live="polite"></div>
+ </section>
+ <section id="controls">
+  <div class="row"><select id="select" aria-label="Слот"></select><button id="add">+ Слот</button><button id="copy">Копия</button>
+   <button id="remove" class="delete">Удалить</button></div>
+  <div id="empty">Откройте player-slots.json или добавьте слот.</div>
+  <div id="fields">
+   <div class="row name"><input id="label" aria-label="Подпись" placeholder="Название">
+    <label><input id="enabled" type="checkbox"> Включён</label>
+    <select id="hand" aria-label="Рука"><option value="both">Обе руки</option><option value="left">Левая</option><option value="right">Правая</option></select></div>
+   <div class="line"><label for="id">ID</label><input id="id" spellcheck="false"></div>
+   <div class="line"><label for="anchor">Кость</label><input id="anchor" list="bones" spellcheck="false"><datalist id="bones"></datalist></div>
+   <div id="vectors"></div>
+   <div class="line"><label for="radius">Радиус</label><div class="row"><input type="range" id="range" min="1" max="50" step="0.1"><input id="radius" type="number" min="1" max="50" step="any"></div></div>
+   <fieldset><legend>Предметы</legend><div id="types"></div></fieldset>
+  </div>
+  <div class="row footer"><button id="undo">Отменить</button><button id="redo">Вернуть</button><span class="space"></span>
+    <button id="save">Запомнить</button><button id="zip" title="Готовая структура SKSE/Plugins/BodySlots для MO2">ZIP для MO2</button></div>
+ </section>
+</main>
+<details><summary>Как примерять и сохранять</summary>
+<p>Точка — позиция слота. Кольцо — проекция сферы захвата. Внутренний ромб отмечает её центр. Перетаскивайте точку или ромб. Если они совпали, удерживайте Shift для смещения центра. Тяните фон для поворота, используйте колесо для масштаба. Двойной щелчок показывает все слоты.</p>
+<p>Позиция задаётся в координатах кости. Смещение центра задано в осях слота. Повороты X, Y, Z в градусах, матрица Rz·Ry·Rx. Все длины в единицах Skyrim.</p>
+<p>Для примерки выберите скелет в MorphBench. Если доступна кнопка «Кости…», можно дополнить узлы файлом *.anchors.json от export_anchors.py по тому же NIF. Сверьте имя и хеш. При отсутствии привязки примерка этого слота недоступна. Меш показан по видимым в просмотрщике формам. Пересечение сфер не подтверждает срабатывание в игре.</p>
+<p>«Запомнить» сохраняет черновик в этом просмотрщике. «Экспорт» готовит player-slots.json. Нажмите кнопку скачивания хоста после последней правки. В архиве для MO2 тот же файл лежит в SKSE/Plugins/BodySlots.</p>
+</details>
+</body></html>

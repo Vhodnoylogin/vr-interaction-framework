@@ -1,0 +1,20 @@
+{
+  "id": "vrif.input-test",
+  "name": "VRIFInputTest",
+  "version": "1.0.0",
+  "provider": "vrif_input_test",
+  "author": "Vhodnoylogin",
+  "editions": ["vr"],
+  "scope": "actor",
+  "requires": ["bodyslots.dll"],
+  "resultTypes": {
+    "registration": "integer",
+    "current": "boolean",
+    "slot": "integer",
+    "inside": "integer",
+    "count": "integer",
+    "actions": "integer",
+    "last": "integer",
+    "overflow": "boolean"
+  }
+}
