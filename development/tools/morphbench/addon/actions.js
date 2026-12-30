@@ -40,11 +40,12 @@ function actionPanel(change) {
     let count=0;
     for(const {button,gesture,select,reset} of fields){
       const command=value[button][gesture], own=local[button]?.[gesture]!==undefined;
-      select.value=command;
-      select.classList.toggle("custom",own);
       const inherited=labels[controls.defaults[button][gesture]];
-      reset.textContent="Как у всех · "+inherited;
-      reset.disabled=!own;
+      // Keep inheritance distinct even when a player explicitly picks the
+      // current default. A future defaults change must respect that choice.
+      reset.textContent=own?"Как у всех · "+inherited:inherited+" · общее";
+      select.value=own?command:"";
+      select.classList.toggle("custom",own);
       select.title=labels[command]+(own?" · общее значение — "+inherited:" · общее значение");
       if(command!=="none")count++;
     }
@@ -57,12 +58,12 @@ function actionPanel(change) {
     el("assigned").textContent="Назначено "+count+" из 8";
     const hints=[];
     const maps=[value.grip,value.trigger];
-    if(maps.some(b=>b.hold==="edit"))hints.push("Правка слота через 1,5 с, сброс через 3 с.");
+    if(maps.some(b=>b.hold==="edit"))hints.push("Перенос через 1,5 с, сброс при отпускании внутри через 3 с.");
     if(maps.some(b=>b.doubleTap!=="none" && b.tap!=="none"))
       hints.push("Одиночное нажатие ждёт второго до "+value.doubleTapMs+" мс.");
-    if(maps.some(b=>[b.tap,b.doubleTap,b.hold,b.pull].includes("equip")) &&
+    if(maps.some(b=>SlotControls.gestures.some(g=>b[g]==="equip")) &&
        !slot.accepts.some(type=>["weapon","shield","torch"].includes(type)))
-      hints.push("Фильтр исключает всю экипировку. Для предметов выберите «Достать» на Grip.");
+      hints.push("Фильтр слота исключает экипировку. Для предметов выберите «Достать» на Grip.");
     el("timingHint").textContent=hints.join(" ");
     el("timingHint").hidden=hints.length===0;
   };

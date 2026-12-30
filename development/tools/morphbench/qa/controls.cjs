@@ -68,6 +68,10 @@ bad({version:1,slots:many(49)});
 good({version:1,language:"en",slots:{"x":{},"X":{},"holdMs":{},"doubleTapMs":{},["x".repeat(63)]:{}}});
 const initial=P.load(P.empty(),[layout,sample]);
 assert.deepEqual(P.load(P.empty(),[sample,layout]),initial);
+const fileNames=["player-slots.json","player-controls.json"];
+assert.deepEqual(P.load(P.empty(),[layout,sample],fileNames),initial);
+assert.deepEqual(P.load(P.empty(),[sample,layout],["PLAYER-CONTROLS (3).json","player-slots.json"]),initial);
+assert.deepEqual(P.load(P.empty(),[sample,layout],["mine.json","left.json"]),initial);
 assert.deepEqual(P.load(P.load(P.empty(),[layout]),[sample]),initial);
 assert.deepEqual(P.load(initial,[layout]),initial);
 assert.deepEqual(P.restore(JSON.parse(layout)),P.load(P.empty(),[layout]));
@@ -77,6 +81,10 @@ const snapshot=JSON.stringify(initial);
 for(const texts of [[],[layout,layout],[base,sample],[layout,base,sample],[layout,"{"],
     [layout,'{"version":1,"slots":{"absent":{"grip":{"tap":"inspect"}}}}']])
   assert.throws(()=>P.load(initial,texts));
+assert.throws(()=>P.load(initial,[sample,layout],fileNames));
+assert.throws(()=>P.load(initial,['{"version":1,"slots":[]}'],["player-controls.json"]));
+assert.throws(()=>P.load(initial,['{"version":1,"slots":{}}'],["player-slots.json"]));
+assert.throws(()=>P.load(initial,['{"version":1}'],["player-slots (12).json"]));
 assert.throws(()=>P.rename(initial,0,"waist.right"));
 assert.throws(()=>P.rename(initial,0,"?"));
 assert.equal(JSON.stringify(initial),snapshot);
@@ -122,5 +130,23 @@ for(const doc of [P.empty(),initial,project,full]){
   assert.deepEqual(Object.keys(JSON.parse(files["player-slots.json"])),["version","slots"]);
   good(files["player-controls.json"]);
 }
-if(process.argv.includes("--cases"))process.stdout.write(JSON.stringify(rows));
-else console.log(rows.length+" controls cases, 8 gestures, inheritance, IDs, drafts, paired import and MO2 ZIP OK");
+async function fileSelection(){
+  const files=[new File([layout],fileNames[0]),new File([sample],fileNames[1])];
+  const read=async(selection,project=P.empty())=>{
+    const {texts,names}=await S.readFiles(selection);
+    return P.load(project,texts,names);
+  };
+  assert.deepEqual(await read(files),initial);
+  assert.deepEqual(await read(files.slice().reverse()),initial);
+  assert.deepEqual(await read([files[1]],await read([files[0]])),initial);
+  assert.deepEqual(await read([new File(["\ufeff",layout],fileNames[0]),files[1]]),initial);
+  await assert.rejects(read([new File([layout],fileNames[1])],initial),/player-controls/);
+  await assert.rejects(read([files[0],new File([new Uint8Array([0xff])],fileNames[1])],initial),/UTF-8/);
+  await assert.rejects(read([new File([" ".repeat(131073)],fileNames[1])],initial),/слишком большой/);
+  await assert.rejects(read([...files,files[0]],initial),/пару JSON/);
+  assert.equal(JSON.stringify(initial),snapshot);
+}
+fileSelection().then(()=>{
+  if(process.argv.includes("--cases"))process.stdout.write(JSON.stringify(rows));
+  else console.log(rows.length+" controls cases, 8 gestures, inheritance, IDs, drafts, paired import and MO2 ZIP OK");
+}).catch(e=>{console.error(e);process.exitCode=1});

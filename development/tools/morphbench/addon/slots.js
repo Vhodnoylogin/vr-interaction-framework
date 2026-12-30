@@ -34,6 +34,17 @@ const Slots = (() => {
       return v;
     })};
   }
+  async function readFiles(files,limit=131072,maxCount=2) {
+    require(files.length && files.length<=maxCount,
+      maxCount===1?"Выберите один файл.":"Откройте один файл или пару JSON.");
+    const texts=await Promise.all(files.map(async file=>{
+      require(file.size<=limit,"Файл "+file.name+" слишком большой.");
+      const data=await file.arrayBuffer();
+      try{return new TextDecoder("utf-8",{fatal:true}).decode(data)}
+      catch{throw Error("Проверьте кодировку UTF-8 файла "+file.name+".")}
+    }));
+    return {texts,names:files.map(file=>file.name)};
+  }
   function parseDocument(text) {
     require(bytes(text)<=131072,"Файл больше 128 КиБ.");
     const raw=JSON.parse(text);
@@ -95,5 +106,5 @@ const Slots = (() => {
       compatible:(item.slot.hand==="both"||v.slot.hand==="both"||v.slot.hand===item.slot.hand)&&v.slot.accepts.some(k=>item.slot.accepts.includes(k))
     })).filter(x=>x.depth>=0).sort((a,b)=>b.depth-a.depth);
   }
-  return {types,defaults,validate,validId,read,write,parseDocument,formatDocument,frame,place,overlaps,plus,minus,mul,dot,cross,len,rot,trans,fit};
+  return {types,defaults,validate,validId,read,write,readFiles,parseDocument,formatDocument,frame,place,overlaps,plus,minus,mul,dot,cross,len,rot,trans,fit};
 })();

@@ -22,7 +22,7 @@
   });
   function pane(show){
     actions=show;
-    $("workspace").classList.toggle("show-actions",show);
+    document.body.classList.toggle("show-actions",show);
     $("layoutTab").setAttribute("aria-pressed",String(!show));
     $("actionsTab").setAttribute("aria-pressed",String(show));
     $("fields").hidden=show;
@@ -125,9 +125,9 @@
     changed();render(true);
   }
   $("undo").onclick=()=>history(-1);$("redo").onclick=()=>history(1);
-  function importDocuments(texts,description){
+  function importDocuments(texts,description,names){
     const previous=current()?.id;
-    const next=SlotProject.load(project,texts);
+    const next=SlotProject.load(project,texts,names);
     const dropped=Object.keys(project.controls.slots).filter(id=>!next.layout.slots.some(s=>s.id===id));
     const newLayout=next.layout!==project.layout;
     project=next;
@@ -140,29 +140,23 @@
   $("start").hidden=!starter;
   $("start").onclick=task(()=>importDocuments([starter],"Загружены стандартные слоты VRIF."));
   $("applyText").onclick=task(()=>{
-    const boxes=[$("layoutText"),$("controlsText")];
-    const texts=boxes.map(input=>input.value).filter(text=>text.trim());
-    importDocuments(texts,"JSON применён.");
+    const boxes=[$("layoutText"),$("controlsText")].filter(input=>input.value.trim());
+    importDocuments(boxes.map(input=>input.value),"JSON применён.",boxes.map(input=>input.placeholder));
     boxes.forEach(input=>input.value="");
     $("paste").open=false;
   });
-  function fileButton(id,input,limit,load) {
-    $(id).onclick=()=>$(input).click();
+  function fileInput(input,limit,load) {
     $(input).onchange=task(async()=>{
       const files=Array.from($(input).files);$(input).value="";
       if(!files.length)return;
-      if(files.length>($(input).multiple?2:1))throw Error("Откройте один файл или пару JSON.");
       const start=revision;
-      const texts=await Promise.all(files.map(async f=>{
-        if(f.size>limit)throw Error("Файл "+f.name+" слишком большой.");
-        return new TextDecoder("utf-8",{fatal:true}).decode(await f.arrayBuffer());
-      }));
+      const {texts,names}=await Slots.readFiles(files,limit,$(input).multiple?2:1);
       if(start!==revision)throw Error("За время загрузки слоты изменились. Откройте файл ещё раз.");
-      load(texts,files.map(f=>f.name));
+      load(texts,names);
     });
   }
-  fileButton("open","file",131072,(texts,names)=>{
-    importDocuments(texts,(names.length>1?"Открыты ":"Открыт ")+names.join(", ")+".");
+  fileInput("file",131072,(texts,names)=>{
+    importDocuments(texts,(names.length>1?"Открыты ":"Открыт ")+names.join(", ")+".",names);
   });
   function bind(reset=true) {
     let rig=scene;
@@ -183,7 +177,8 @@
     $("bones").replaceChildren(...entries.map(k=>new Option(bones.has(k)?"":"нет матрицы",k)));
     preview(reset);
   }
-  fileButton("loadRig","rig",4194304,([text])=>{
+  $("loadRig").onclick=()=>$("rig").click();
+  fileInput("rig",4194304,([text])=>{
     const doc=JSON.parse(text);
     SlotScene.supplement(scene,doc);
     supplement=doc;
@@ -218,6 +213,9 @@
   $("refresh").onclick=task(async()=>{supplement=null;note();invalidate();await refresh(true)});
   $("save").onclick=task(async()=>{
     const value=SlotProject.draft(project),start=revision;
+    const limit=connection.stateLimits?.maxBytes;
+    if(limit && new TextEncoder().encode(JSON.stringify(value)).length>limit)
+      throw Error("Черновик превышает лимит MorphBench. Сохраните оба файла через «ZIP для MO2».");
     await sdk.request("state.set",{value});
     note(start===revision?"Черновик слотов и действий сохранён в MorphBench.":"Сохранена предыдущая версия. Запомните новые изменения.");
   });
@@ -251,9 +249,14 @@
     $("save").disabled=!can("state.set");
     exportButtons();
     if(can("state.get")) {
-      const {value}=await sdk.request("state.get");
-      if(value&&revision===0)try{project=SlotProject.restore(value);timeline=[{data:JSON.stringify(project),index}];render(true)}
-      catch{note("Формат черновика не поддерживается. Импортируйте JSON.",true)}
+      try{
+        const {value}=await sdk.request("state.get");
+        if(value && revision===0){
+          project=SlotProject.restore(value);
+          timeline=[{data:JSON.stringify(project),index}];
+          render(true);
+        }
+      }catch{note("Не удалось открыть черновик. Импортируйте JSON.",true)}
     }
     reader=SlotScene.reader(sdk,connection.capabilities);
     $("loadRig").hidden=reader.usesSkeleton;

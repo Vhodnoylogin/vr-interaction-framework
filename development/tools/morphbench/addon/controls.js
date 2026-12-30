@@ -103,12 +103,20 @@ const SlotProject = (() => {
     const {layout,controls}=restore({version:2,...project});
     return {version:2,layout,controls};
   }
-  function load(project,texts){
+  function load(project,texts,names=[]){
     if(!texts.length || texts.length>2)throw Error("Выберите один JSON или пару файлов слотов и действий.");
     let layout,controls;
-    for(const text of texts){
+    for(const [i,text] of texts.entries()){
       const doc=Slots.parseDocument(text);
-      if(Array.isArray(doc?.slots)){
+      // Both formats use version and slots. A malformed controls document
+      // with slots:[] must never become a command to empty the layout.
+      const expected=/^player-(slots|controls)(?: \(\d+\))?\.json$/i.exec(names[i])?.[1].toLowerCase();
+      const isLayout=Array.isArray(doc?.slots);
+      if(expected==="controls" && isLayout)
+        throw Error("В player-controls.json поле slots должно содержать назначения по ID.");
+      if(expected==="slots" && !isLayout)
+        throw Error("В player-slots.json нужен массив slots с положениями слотов.");
+      if(isLayout){
         if(layout)throw Error("Выбраны две раскладки слотов.");
         layout=Slots.validate(doc);
       }else{
