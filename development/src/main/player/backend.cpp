@@ -90,6 +90,11 @@ bool connect() {
     vrik->AddHolsterAttemptCallback(onHolster);
     return true;
 }
+bool russianGame() {
+    const auto* setting=RE::GetINISetting("sLanguage:General");
+    const auto* name=setting && setting->GetType()==RE::Setting::Type::kString ? setting->GetString() : nullptr;
+    return name && (_stricmp(name,"Russian")==0 || _stricmp(name,"ru")==0);
+}
 bool active() {
     auto* player = Player::GetSingleton();
     auto* ui = RE::UI::GetSingleton();

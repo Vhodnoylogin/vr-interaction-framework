@@ -12,6 +12,7 @@
 #include <fstream>
 #include <mutex>
 #include <string>
+#include <stdexcept>
 #include <utility>
 
 extern "C" const body_slots::Api* BS_CALL BodySlots_QueryInterface(std::uint32_t, std::uint32_t) noexcept;
@@ -38,6 +39,7 @@ struct Entry {
     Handle writer{}, revision{}, instance{};
     Id assigned{};
     PlayerBindings bindings{};
+    ControlMap controls{};
     bool managed() const { return !slot.Choose && !bindings.structSize; }
 };
 struct Pending {
@@ -65,7 +67,7 @@ struct State {
     std::array<Gesture, 2> gestures{};
     std::array<RuntimeRecord, kMaxInstances> records{};
     std::array<Pending,2> pending{};
-    bool started{}, closed{}, leftHanded{}, readsTrigger{};
+    bool started{}, closed{}, leftHanded{}, readsTrigger{}, russian{};
     void record(Handle epoch, Handle frame, const Intent& intent, Result result, Reason reason=Reason::None,
                 Handle operation=0, Id heldBy=0) {
         latest = {++sequence, generation, epoch, frame, intent.instance, intent.side,
@@ -97,7 +99,8 @@ bool available(const Target& target, const StockGrabFrame& frame) {
         target.row->binding.requiredEquipmentFormId != armor) return false;
     return !armor || grab().ValidateEquipment(frame.epoch, frame.frame, armor) == Status::Ok;
 }
-Status add(const PlayerSlot& slot, bool external, const PlayerBindings* input=nullptr) {
+Status add(const PlayerSlot& slot, bool external, const PlayerBindings* input=nullptr,
+           const ControlMap& controls=stockControls) {
     auto& data = state();
     const auto& d = slot.definition;
     if (data.closed) return Status::Unavailable;
@@ -132,6 +135,10 @@ Status add(const PlayerSlot& slot, bool external, const PlayerBindings* input=nu
         return result;
     }
     data.entries.push_back({slot, writer, committed.definitionRevision});
+    if (!external) {
+        data.entries.back().controls=controls;
+        data.readsTrigger|=controls.trigger.enabled();
+    }
     if (input) {
         data.entries.back().bindings=*input;
         data.readsTrigger|=bound(input->trigger);
@@ -262,22 +269,22 @@ void execute(Entry& entry, Intent intent, const RuntimeView& view, const Target&
     const Id other = intent.side==Left ? Right : Left;
     auto& pending = data.pending[intent.side-1];
     const auto& d = target.row->configured.instance.effective;
-    auto finish = [&](Result status, const char* text, Reason reason=Reason::None) {
+    auto finish = [&](Result status, messages::Text text, Reason reason=Reason::None) {
         data.record(frame.epoch,frame.frame,intent,status,reason);
         backend::pulse(hand.device, status == Result::Confirmed ? 1500 : 500);
-        if (text) backend::notice(s.label, text, intent.object.baseFormId);
+        backend::notice(s.label,text.get(data.russian),intent.object.baseFormId);
     };
-    auto reject = [&] { finish(Result::Rejected, "действие недоступно"); };
+    auto reject = [&] { finish(Result::Rejected, messages::unavailable); };
     auto acceptable = [&](Id base) {
         return base && (backend::category(base) & d.contentMask) && (!s.Accept || s.Accept(s.context, base));
     };
     auto assign = [&](Id base) {
         if (s.DidStore) s.DidStore(s.context, base);
         else entry.assigned = base;
-        finish(Result::Confirmed, "сохранено");
+        finish(Result::Confirmed, messages::stored);
     };
     const bool custom=intent.input.kind!=PlayerGesture::None;
-    auto conflict = [&](Reason reason) {if (!custom) finish(Result::Rejected,"конфликт действий",reason);};
+    auto conflict = [&](Reason reason) {if (!custom) finish(Result::Rejected,messages::conflict,reason);};
     if (!available(target, frame)) return conflict(Reason::StaleEvidence);
     const auto& otherPending = data.pending[other-1];
     if (otherPending.instance==intent.instance || used.first.instance==intent.instance)
@@ -286,17 +293,24 @@ void execute(Entry& entry, Intent intent, const RuntimeView& view, const Target&
         intent.object.referenceHandle==used.first.object.referenceHandle)) return conflict(Reason::ObjectConflict);
     if (used.bothChannels) return conflict(Reason::EquipmentConflict);
     const bool second=used.first.instance!=0;
-    used.first=intent;
     if (custom) {
+        if (hand.holding || backend::equipped(intent.side)!=intent.equipped) return;
+        if (intent.route==Command::Inspect && entry.managed()) {
+            used.first=intent;
+            backend::notice(s.label,(entry.assigned ? messages::assigned : messages::empty).get(data.russian),entry.assigned);
+            return;
+        }
         auto fn=callback(actions(entry.bindings,intent.input.button),intent.input.kind);
-        if (!fn || hand.holding || backend::equipped(intent.side)!=intent.equipped) return;
+        if (!fn || intent.route!=Command::Handler) return;
+        used.first=intent;
         intent.input.generation=view.saveGeneration;
         // Dispatch only. A consumer callback is not a stock transfer receipt.
         try { fn(s.context,&intent.input); }
         catch (...) { backend::log("Player input handler threw"); }
         return;
     }
-    if (intent.action == Action::Moving) return finish(Result::Ready, "переместите руку и отпустите хват");
+    used.first=intent;
+    if (intent.action == Action::Moving) return finish(Result::Ready, messages::move);
     if (intent.action == Action::Move || intent.action == Action::Clear) {
         const bool clear = intent.action == Action::Clear;
         if (!edit(view, *target.row, hand.position, clear)) return reject();
@@ -305,17 +319,17 @@ void execute(Entry& entry, Intent intent, const RuntimeView& view, const Target&
             else entry.assigned = 0;
         }
         data.gestures = {};
-        return finish(Result::Confirmed, clear ? "назначение и положение сброшены" : "положение сохранено");
+        return finish(Result::Confirmed, clear ? messages::cleared : messages::moved);
     }
     if (intent.action == Action::StoreWorld) {
         if (!acceptable(intent.object.baseFormId)) return reject();
-        if (!backend::take(intent.object, hand.position)) return finish(Result::Unconfirmed, "подбор не подтверждён");
+        if (!backend::take(intent.object, hand.position)) return finish(Result::Unconfirmed, messages::pickup);
         return assign(intent.object.baseFormId);
     }
     const auto current = backend::equipped(intent.side);
     if (intent.action == Action::Stow) {
         if (current!=intent.equipped) return reject();
-        if (!current) return finish(Result::Ready, entry.assigned ? "назначено" : "слот");
+        if (!current) return finish(Result::Ready, entry.assigned ? messages::assigned : messages::empty);
         const auto base = adapter.Original ? adapter.Original(adapter.context, current) : current;
         if (base!=intent.object.baseFormId) return reject();
         if (!acceptable(base) || !equippedCategory(backend::category(base)) || !backend::copies(base)) return reject();
@@ -323,10 +337,11 @@ void execute(Entry& entry, Intent intent, const RuntimeView& view, const Target&
             if (second || (used.busy & other) || frame.hands[other-1].holding) return conflict(Reason::EquipmentConflict);
             used.bothChannels=true;
         }
-        if (!backend::stow(intent.side, current)) return finish(Result::Unconfirmed, "оружие осталось в руке");
+        if (!backend::stow(intent.side, current)) return finish(Result::Unconfirmed, messages::stillEquipped);
         return assign(base);
     }
     if (intent.action != Action::Draw) return;
+    if (intent.route==Command::Equip && current!=intent.equipped) return reject();
     Id base = entry.assigned;
     if (s.Choose) {
         const auto offers = backend::choices(d.contentMask);
@@ -336,7 +351,7 @@ void execute(Entry& entry, Intent intent, const RuntimeView& view, const Target&
     }
     intent.object.baseFormId = base;
     const auto stock=base ? backend::copies(base) : 0u;
-    if (!stock) return finish(Result::Rejected, "нет предмета в инвентаре",Reason::StockUnavailable);
+    if (!stock) return finish(Result::Rejected, messages::missing,Reason::StockUnavailable);
     if (!acceptable(base)) return reject();
     const auto category = backend::category(base);
     if (equippedCategory(category)) {
@@ -353,14 +368,15 @@ void execute(Entry& entry, Intent intent, const RuntimeView& view, const Target&
                 return conflict(Reason::EquipmentConflict);
             used.bothChannels=true;
         }
-        return backend::equip(intent.side, id) ? finish(Result::Confirmed, "экипировано") :
-                                               finish(Result::Unconfirmed, "экипировка не подтверждена");
+        return backend::equip(intent.side, id) ? finish(Result::Confirmed, messages::equipped) :
+                                               finish(Result::Unconfirmed, messages::equip);
     }
-    if (!hand.canGrab || hand.holding || pending.instance) return reject();
+    if (intent.route==Command::Equip || !hand.gripDown || !hand.canGrab || hand.holding || pending.instance)
+        return reject();
     intent.object = backend::drop(base, hand.position);
     if (!intent.object.referenceHandle) {
         intent.object.baseFormId = base;
-        return finish(Result::Unconfirmed, "выдача не подтверждена");
+        return finish(Result::Unconfirmed, messages::drop);
     }
     pending = {intent.instance, frame.epoch, frame.frame, target.row->anchorGeneration, target.row->bodyGeneration,
                view.viewRevision, intent.side, hand.device, s.requiredArmor, intent.object};
@@ -375,9 +391,9 @@ void advance(Pending& p, std::span<const Target> targets, const RuntimeView& vie
     auto end = [&](Result result, Reason reason=Reason::None, Id heldBy=0) {
         state().record(p.epoch, p.epoch==frame.epoch ? frame.frame : 0,
                        {Action::Grab,p.side,p.instance,p.object},result,reason,p.operation,heldBy);
-        if (target) backend::notice(target->slot->label, result == Result::Confirmed ? "в руке" :
-            reason == Reason::OtherHand ? "в другой руке" :
-            result == Result::ReleasedToWorld ? "предмет рядом" : "захват не подтверждён",p.object.baseFormId);
+        if (target) backend::notice(target->slot->label, (result == Result::Confirmed ? messages::caught :
+            reason == Reason::OtherHand ? messages::other :
+            result == Result::ReleasedToWorld ? messages::nearby : messages::grab).get(state().russian),p.object.baseFormId);
         p = {};
     };
     if (!target || !available(*target, frame) || p.epoch != frame.epoch || frame.frame <= p.frame ||
@@ -419,9 +435,8 @@ void advance(Pending& p, std::span<const Target> targets, const RuntimeView& vie
         if (grab().RequestConfiguredGrab(&request, p.armor) == Status::Ok) p.request = request;
     }
 }
-void updatePreviews(std::span<const Target> targets, bool changed) {
+void updatePreviews(std::span<const Target> targets, bool changed, Clock::time_point now) {
     auto& data = state();
-    const auto now = Clock::now();
     if (!changed && now < data.refresh) return;
     data.refresh = now + std::chrono::milliseconds(250);
     std::array<backend::Preview,kMaxPlayerSlots> items{};
@@ -460,7 +475,7 @@ void updatePreviews(std::span<const Target> targets, bool changed) {
             detail::PublishPlayerPreview(entry.writer, obs, visual);
     }
 }
-void run() {
+void run(Clock::time_point time) {
     auto& data = state();
     if (!data.started) return;
     const auto generation = detail::CurrentSaveGeneration();
@@ -503,7 +518,7 @@ void run() {
         for (Id j = 0; j < view.count; ++j) {
             auto& row = data.records[j];
             if (row.configured.instance.instanceHandle != entry.instance) continue;
-            storage[count++] = {&entry.slot, &row, entry.bindings.structSize ? &entry.bindings : nullptr};
+            storage[count++] = {&entry.slot, &row, entry.bindings.structSize ? &entry.bindings : nullptr, &entry.controls};
             break;
         }
     }
@@ -521,8 +536,8 @@ void run() {
         reserved[pending.side-1] = true;
         advance(pending,targets,view,frame,taken);
     }
-    const auto now = std::chrono::duration<double>(Clock::now().time_since_epoch()).count();
-    const auto gripTime = NativeButton::now();
+    const auto now = std::chrono::duration<double>(time.time_since_epoch()).count();
+    const auto gripTime = std::chrono::duration_cast<std::chrono::milliseconds>(time.time_since_epoch()).count();
     std::array<Intent,2> actions{};
     for (Id side : {Left, Right}) {
         auto& gesture = data.gestures[side-1];
@@ -585,7 +600,7 @@ void run() {
             }
         }
     }
-    updatePreviews(targets,used.first.instance!=0);
+    updatePreviews(targets,used.first.instance!=0,time);
     std::lock_guard guard(data.publication);
     auto& out = data.published;
     out.header = {sizeof(PlayerView), kPlayerApiVersion, static_cast<Id>(data.entries.size()), 0,
@@ -609,6 +624,23 @@ void run() {
         }
     }
 }
+std::string readConfig(std::ifstream& stream) {
+    std::string bytes(kConfigBytes+1, '\0');
+    stream.read(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+    if (stream.bad()) throw std::runtime_error("Cannot read player settings");
+    bytes.resize(static_cast<std::size_t>(stream.gcount()));
+    return bytes;
+}
+ControlSettings controlsFromDisk() {
+    std::ifstream source("Data/SKSE/Plugins/BodySlots/player-controls.json", std::ios::binary);
+    if (source) {
+        try { return ParseControls(readConfig(source)); }
+        catch (const std::exception& e) {
+            backend::log(std::string("Ignoring invalid player-controls.json, using stock controls: ")+e.what());
+        }
+    }
+    return {};
+}
 } // namespace
 void start() noexcept {
     try {
@@ -623,11 +655,13 @@ void start() noexcept {
         data.started = true;
         std::ifstream stream("Data/SKSE/Plugins/BodySlots/player-slots.json", std::ios::binary);
         if (!stream) { backend::log("No player-slots.json, only external slots enabled"); return; }
-        std::string bytes(kConfigBytes+1, '\0');
-        stream.read(bytes.data(), static_cast<std::streamsize>(bytes.size()));
-        bytes.resize(static_cast<std::size_t>(stream.gcount()));
-        for (const auto& slot : ParseSettings(bytes).slots) {
-            if (add(slot, false) != Status::Ok) backend::log(std::string("Could not register ") + slot.definition.key);
+        const auto controls=controlsFromDisk();
+        data.russian=controls.language==Language::Russian || (controls.language==Language::Game && backend::russianGame());
+        backend::log(data.russian ? "Player messages RU" : "Player messages EN");
+        for (auto& slot : ParseSettings(readConfig(stream)).slots) {
+            messages::localize(slot,data.russian);
+            if (add(slot, false, nullptr, controls.forSlot(slot.definition.key)) != Status::Ok)
+                backend::log(std::string("Could not register ") + slot.definition.key);
         }
         backend::log("Player service ready");
     } catch (const std::exception& e) { backend::log(e.what()); }
@@ -655,8 +689,8 @@ void restore(const std::vector<SavedBinding>& bindings) noexcept {
     for (const auto& row : bindings) for (auto& e : state().entries)
         if (e.managed() && std::memcmp(row.key, e.slot.definition.key, sizeof(row.key)) == 0) e.assigned = row.base;
 }
-void tick() noexcept {
-    try { run(); } catch (...) { state().invalidate(); }
+void tick(std::chrono::steady_clock::time_point now) noexcept {
+    try { run(now); } catch (...) { state().invalidate(); }
 }
 } // namespace body_slots::player
 extern "C" __declspec(dllexport) const body_slots::PlayerInputApi* BS_CALL

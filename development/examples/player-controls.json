@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "slots": {
+    "waist.left": {
+      "grip": { "doubleTap": "equip" },
+      "trigger": { "tap": "inspect", "doubleTap": "stow", "hold": "edit", "pull": "equip" },
+      "doubleTapMs": 350
+    },
+    "waist.right": {
+      "trigger": { "tap": "equip", "hold": "inspect" },
+      "holdMs": 700
+    }
+  }
+}

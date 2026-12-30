@@ -13,10 +13,22 @@ struct Target {
     const PlayerSlot* slot;
     const RuntimeRecord* row;
     const PlayerBindings* bindings{};
+    const ControlMap* controls{&stockControls};
     std::uint64_t id() const { return row->configured.instance.instanceHandle; }
     bool inventory() const { return !bindings || slot->Choose; }
     bool accepts(PlayerButton button) const {
-        return (button==PlayerButton::Grip && inventory()) || (bindings && bound(actions(*bindings,button)));
+        return (inventory() && controls->get(button).enabled()) || (bindings && bound(actions(*bindings,button)));
+    }
+    Command command(PlayerButton button, PlayerGesture kind) const {
+        if (bindings && callback(actions(*bindings,button),kind)) return Command::Handler;
+        return inventory() ? controls->get(button).get(kind) : Command::None;
+    }
+    ButtonTiming timing(PlayerButton button) const {
+        const auto hold=command(button,PlayerGesture::Hold);
+        const auto twice=command(button,PlayerGesture::DoubleTap);
+        const auto delay=bindings && bindings->holdMs ? bindings->holdMs : controls->holdMs;
+        const auto gap=bindings && bindings->doubleTapMs ? bindings->doubleTapMs : controls->doubleTapMs;
+        return {hold==Command::Edit ? 1500u : hold==Command::None ? 0u : delay, twice==Command::None ? 0u : gap};
     }
 };
 struct Intent {
@@ -25,7 +37,8 @@ struct Intent {
     std::uint64_t instance{};
     StockGrabIdentity object{};
     std::uint32_t equipped{}; // exact equipment form at the start of a tap
-    PlayerInputEvent input{}; // only set for an owner-defined action
+    PlayerInputEvent input{}; // dispatch or inspect, no stock transfer
+    Command route{};
 };
 struct InputItem {
     std::uint32_t equipped{}, base{}, category{};
@@ -137,23 +150,23 @@ class Gesture {
         if (target.bindings && target.bindings->observe)
             edge_=event(kind,target,frame,side,now);
     }
-    // An explicit handler replaces the corresponding built-in operation.
-    // An unbound trigger or an action-only zone cannot start an inventory operation.
+    // Every gesture has exactly one route. Action-only zones cannot issue
+    // inventory commands, and no binding can redirect an in-flight action.
     Intent resolve(Kind kind, const Target& target, std::span<const Target> slots,
                    const StockGrabFrame& frame, unsigned side, double now) noexcept {
         if (kind==Kind::None) return {};
         const auto button=sequence_.button();
-        if (target.bindings && callback(actions(*target.bindings,button),kind))
-            return {PlayerAction::None,side,target.id(),{},item_.equipped,event(kind,target,frame,side,now)};
-        if (button!=Button::Grip || !target.inventory()) return {};
-        if (kind==Kind::Tap) {
+        const auto route=target.command(button,kind);
+        if (route==Command::Handler || route==Command::Inspect)
+            return {PlayerAction::None,side,target.id(),{},item_.equipped,event(kind,target,frame,side,now),route};
+        if (route==Command::Stow) {
             auto* stow=findTarget(slots,tap_.id);
             if (tap_.matches(stow) && (stow->row->insideHands & side) &&
                 (stow->row->configured.instance.effective.handMask & side))
                 return {PlayerAction::Stow,side,tap_.id,{0,0,item_.base},item_.equipped};
-        } else if (kind==Kind::Pull) {
-            return {PlayerAction::Draw,side,target.id()};
-        } else if (kind==Kind::Hold) {
+        } else if (route==Command::Draw || route==Command::Equip) {
+            return {PlayerAction::Draw,side,target.id(),{},item_.equipped,{},route};
+        } else if (route==Command::Edit) {
             moving_=true;
             return {PlayerAction::Moving,side,target.id()};
         }
@@ -290,7 +303,7 @@ public:
             tap_=candidate->inventory() && button==Button::Grip ?
                 Pin(storageTarget(slots,side,h.position,candidate,item.category)) : armed_;
             moving_=false;
-            sequence_.begin(button,frame.frame,now,candidate->bindings,candidate->inventory());
+            sequence_.begin(button,frame.frame,now,candidate->timing(button));
             observe(Kind::Press,*candidate,frame,side,now);
         }
         return due;

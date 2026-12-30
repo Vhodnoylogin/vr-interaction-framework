@@ -1011,7 +1011,8 @@ class Evidence(unittest.TestCase):
             logs.mkdir()
             files=[]
             manifest=[]
-            for i,path in enumerate(("vrikslots.ini","BodySlots/player-slots.json","bodypouches/bodypouches2.json")):
+            for i,path in enumerate(("vrikslots.ini","BodySlots/player-slots.json",
+                                     "BodySlots/player-controls.json","bodypouches/bodypouches2.json")):
                 name=f"output-{i:03}-"+Path(path).name
                 blob=b"test"+bytes([i])
                 digest=hashlib.sha256(blob).hexdigest()
@@ -1036,7 +1037,7 @@ class Evidence(unittest.TestCase):
                 records(manifest+[item])
                 self.assertRaisesRegex(ValueError,"duplicate",verify,root,*args)
                 records(manifest)
-            records(manifest[:2])
+            records(manifest[:-1])
             verify_settings(root,dict(pouchFlags=0))
             self.assertRaisesRegex(ValueError,"missing",verify_settings,root,full)
 
@@ -1044,7 +1045,8 @@ class Evidence(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()):
             root = Path(tmp)
             package = root/"VRIF-Player-Slots-1.zip"
-            files = {"SKSE/Plugins/BodySlots.dll":b"fixture","SKSE/Plugins/BodySlots/player-slots.json":b"default"}
+            files = {"SKSE/Plugins/BodySlots.dll":b"fixture","SKSE/Plugins/BodySlots/player-slots.json":b"default",
+                     "SKSE/Plugins/BodySlots/player-controls.json":b"control-map"}
             with zipfile.ZipFile(package,"x") as archive:
                 for path,payload in files.items():
                     archive.writestr(path,payload)
@@ -1075,6 +1077,11 @@ class Evidence(unittest.TestCase):
             rows[1]["sha256"]=digest(editor.read_bytes())
             evidence()
             verify_release(root,root,initial,editor)
+            rows[2]["sha256"]=digest(b"changed controls")
+            evidence()
+            with self.assertRaises(ValueError):
+                verify_release(root,root,initial,editor)
+            rows[2]["sha256"]=digest(b"control-map")
             rows[0]["sha256"]=digest(b"wrong DLL")
             evidence()
             with self.assertRaises(ValueError):

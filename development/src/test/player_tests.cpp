@@ -29,7 +29,8 @@ StockGrabIdentity potion{13, 51, 22};
 StockGrabIdentity dispensed{41, 61, 22};
 StockGrabIdentity second{42, 62, 22};
 int potions=-1;
-unsigned weaponCopies=1;
+unsigned weaponCopies=1, lastNotice{};
+std::chrono::steady_clock::time_point stamp{};
 unsigned equipped[2]{}, selected{}, calls{}, requests{}, removals{}, stores{};
 bool native{}, worn{true}, consent{true}, active{true};
 bool defaultBag{}, worldReady{true}, leftHanded{};
@@ -60,7 +61,7 @@ void rest() {
         h.position[1] = 14.f;
     }
 }
-void push(bool inspect=true) {
+void push(bool inspect=true, unsigned ms=10) {
     RuntimeFrame f{};
     f.epoch = frame.epoch; f.frame = ++frame.frame; f.bodyGeneration = 1; f.timeSeconds = f.frame * 0.01;
     RuntimeView snapshot{sizeof(snapshot),1};
@@ -86,7 +87,8 @@ void push(bool inspect=true) {
         f.hands[i] = {i+1,h.poseValid,f.frame,{h.position[0],h.position[1],h.position[2]}};
     }
     CHECK(UpdateRuntime(f) == Status::Ok);
-    tick();
+    stamp+=std::chrono::milliseconds(ms);
+    tick(stamp);
     if (inspect) CHECK(api->CopyState(output.data(), kMaxPlayerSlots, &view) == Status::Ok);
 }
 void idle() { rest(); push(); }
@@ -123,6 +125,7 @@ const StockGrabApi* QueryStockGrabApi(std::uint32_t version, std::uint32_t size)
 }
 namespace body_slots::player::backend {
 bool connect() { return true; }
+bool russianGame() { return false; }
 bool active() { return fixture::active; }
 bool nativeAction(Id side) { return side == Left && fixture::native; }
 Id reservedHands() {
@@ -130,7 +133,7 @@ Id reservedHands() {
     return fixture::blocked;
 }
 void pulse(Id,unsigned) {}
-void notice(const char*,std::string_view,Id) {}
+void notice(const char*,std::string_view,Id base) {fixture::lastNotice=base;}
 void log(std::string_view m) { std::fprintf(stderr,"%.*s\n",int(m.size()),m.data()); }
 Id category(Id id) { return (id == 22 || id == 23) ? Potion : (id == 10 || id == 11 || id==12) ? Weapon : 0u; }
 bool usesBoth(Id id) { return id==12; }
@@ -853,8 +856,104 @@ void inputServiceTests() {
     CHECK(stores==1 && selected==22 && calls==2 && right.events.size()==1);
     CHECK(save().size()==1 && !row("hybrid").assignment);
 }
+void controlTests() {
+    using namespace fixture;
+    using A=PlayerAction;
+    using R=PlayerOutcome;
+    CHECK(ParseControls(R"({"version":1,"language":"ru"})").language==Language::Russian);
+    CHECK(ParseControls(R"({"version":1,"language":"en"})").language==Language::English);
+    CHECK(ParseControls(R"({"version":1})").language==Language::Game);
+    PlayerSlot labels{};
+    std::strcpy(labels.definition.key,"waist.left");
+    std::strcpy(labels.label,"Левый пояс");
+    messages::localize(labels,true);
+    CHECK(!std::strcmp(labels.label,"Левый пояс"));
+    messages::localize(labels,false);
+    CHECK(!std::strcmp(labels.label,"Left hip"));
+    std::strcpy(labels.label,"My satchel");
+    messages::localize(labels,false);
+    CHECK(!std::strcmp(labels.label,"My satchel"));
+    const auto parsed=ParseControls(R"({"version":1,"defaults":{"trigger":{"tap":"inspect"},"holdMs":222},
+        "slots":{"a":{"grip":{"tap":"none","doubleTap":"stow"},"trigger":{"hold":"equip"}}}})");
+    CHECK(parsed.forSlot("a").trigger.tap==Command::Inspect && parsed.forSlot("a").grip.tap==Command::None);
+    CHECK(parsed.forSlot("a").grip.doubleTap==Command::Stow && parsed.forSlot("a").holdMs==222);
+    CHECK(parsed.forSlot("b").trigger.hold==Command::None && parsed.forSlot("b").grip.tap==Command::Stow);
+    CHECK(!ParseControls(R"({"version":1})").defaults.trigger.enabled());
+    for (const auto* bad : {
+        R"({"version":1,"language":"none"})", R"({"version":1.0})", R"({"version":2})", R"({"version":1,"version":1})",
+        R"({"version":1,"extra":7})", R"({"version":1,"defaults":[]})",
+        R"({"version":1,"slots":[{}]})",R"({"version":1,"slots":{"a:b":{}}})",
+        R"({"version":1,"slots":{"":{}}})",R"({"version":1,"slots":{"a":3}})",
+        R"({"version":1,"defaults":{"other":{}}})",R"({"version":1,"defaults":{"holdMs":0}})",
+        R"({"version":1,"defaults":{"doubleTapMs":-2}})",R"({"version":1,"defaults":{"doubleTapMs":12.2}})",
+        R"({"version":1,"defaults":{"holdMs":15001}})",R"({"version":1,"defaults":{"trigger":false}})",
+        R"({"version":1,"defaults":{"grip":{"tap":"edit"}}})",R"({"version":1,"defaults":{"grip":{"pull":"stow"}}})",
+        R"({"version":1,"defaults":{"grip":{"doubleTap":"draw"}}})",R"({"version":1,"defaults":{"grip":{"tap":0}}})",
+        R"({"version":1,"defaults":{"trigger":{"pull":"draw"}}})",R"({"version":1,"defaults":{"trigger":{"hold":"draw"}}})",
+        R"({"version":1,"defaults":{"trigger":{"tap":"callback"}}})", R"({"version":1,"defaults":{"grip":{"press":"equip"}}})",
+        R"({"version":1,"defaults":{"trigger":{"tap":"stow","tap":"equip"}}})"}) {
+        bool rejected=false;
+        try { (void)ParseControls(bad); } catch (const std::exception&) { rejected=true; }
+        CHECK(rejected);
+    }
+    api=BodySlots_QueryPlayerInterface(1,sizeof(PlayerApi));
+    CHECK(BodySlots_QueryInterface(1,sizeof(Api))->RegisterObserver(&reader)==Status::Ok);
+    start(); tick(); idle(); idle();
+    CHECK(view.count==4);
+    auto sample=[](bool grip, bool trigger, float x=-13, unsigned advance=50) {
+        rest(); frame.hands[0].gripDown=grip; frame.hands[0].triggerDown=trigger;
+        frame.hands[0].position[0]=x;
+        push(true,advance);
+    };
+    auto tap=[&](bool trigger=false,float x=-13) {sample(!trigger,trigger,x); sample(false,false,x);};
+    equipped[0]=10;
+    tap();
+    CHECK(equipped[0]==10 && !view.latest.sequence);
+    sample(false,false,-13,200); sample(false,false,-13,160);
+    CHECK(equipped[0]==0 && row("waist.left").assignment==10 && view.latest.action==A::Stow);
+    const auto serial=view.latest.sequence;
+    tap(true);
+    sample(false,false,-13,200); sample(false,false,-13,160);
+    CHECK(equipped[0]==0 && view.latest.sequence==serial && lastNotice==10);
+    tap(); tap();
+    CHECK(equipped[0]==10 && view.latest.action==A::Draw && view.latest.sequence==serial+1);
+    tap(true); tap(true);
+    CHECK(equipped[0]==0 && view.latest.action==A::Stow && view.latest.sequence==serial+2);
+    sample(false,true); sample(false,true,-30);
+    CHECK(equipped[0]==10 && view.latest.action==A::Draw && !removals);
+    idle();
+    for(int i=0;i<17;++i) sample(false,true,-13,100);
+    CHECK(view.latest.action==A::Moving);
+    sample(false,false);
+    CHECK(view.latest.action==A::Move && view.latest.outcome==R::Confirmed);
+    // Slot-specific mappings do not leak between the two belt positions.
+    sample(false,false,13);
+    tap(false,13);
+    CHECK(equipped[0]==0 && row("waist.right").assignment==10 && view.latest.action==A::Stow);
+    tap(true,13);
+    CHECK(equipped[0]==10 && view.latest.action==A::Draw);
+    lastNotice=0;
+    for(int i=0;i<9;++i) sample(false,true,13,100);
+    CHECK(lastNotice==10 && equipped[0]==10);
+    sample(false,false,13);
+    equipped[0]=0;
+    idle(); world(false); world(false); world(true);
+    CHECK(calls==1 && row("waist.left").assignment==22);
+    tap(); tap();
+    CHECK(view.latest.action==A::Draw && view.latest.outcome==R::Rejected);
+    CHECK(!removals && !requests && !equipped[0] && row("waist.left").assignment==22);
+    sample(false,true); sample(false,true,-30);
+    CHECK(view.latest.outcome==R::Rejected && !removals && !requests);
+    idle(); press(); fixture::exit();
+    CHECK(removals==1 && view.latest.action==A::Draw && view.latest.outcome==R::Waiting);
+}
 int main(int argc, char** argv) {
     try {
+        if (argc == 2 && !std::strcmp(argv[1],"--controls")) {
+            controlTests();
+            std::printf("PASS %d built-in player control checks\n",checks);
+            return 0;
+        }
         if (argc == 2 && !std::strcmp(argv[1],"--input")) {
             inputServiceTests();
             std::printf("PASS %d player input service checks\n",checks);

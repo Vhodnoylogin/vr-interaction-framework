@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "language": "auto",
+  "defaults": {
+    "grip": { "tap": "stow", "doubleTap": "none", "hold": "edit", "pull": "draw" },
+    "trigger": { "tap": "none", "doubleTap": "none", "hold": "none", "pull": "none" },
+    "holdMs": 600,
+    "doubleTapMs": 300
+  },
+  "slots": {}
+}

@@ -9,6 +9,7 @@ ROOT = Path(__file__).resolve().parents[2]
 DEV = ROOT / "development"
 PREFIX = "SKSE/Plugins/"
 CONFIG = PREFIX + "BodySlots/player-slots.json"
+CONTROLS = PREFIX + "BodySlots/player-controls.json"
 LICENSES = {"commonlibsse": "LICENSE", "fmt": "LICENSE", "spdlog": "LICENSE",
             "rapidcsv": "LICENSE", "nlohmann_json": "LICENSE.MIT"}
 
@@ -22,7 +23,10 @@ def packages(binary, deps):
         raise ValueError("Expected the playable stock adapter")
     docs = "docs/VRIF-Player-Slots/"
     main = {CONFIG: (DEV/"src/main/resources"/CONFIG).read_bytes(),
+            CONTROLS: (DEV/"src/main/resources"/CONTROLS).read_bytes(),
+            docs+"examples/player-controls.json": (DEV/"examples/player-controls.json").read_bytes(),
             PREFIX+"BodySlots.dll": dll,
+            docs+"README.md": (DEV/"docs/player-slots.md").read_bytes(),
             docs+"README.ru.md": (DEV/"docs/player-slots.ru.md").read_bytes(),
             docs+"LICENSE.txt": (ROOT/"LICENSE").read_bytes()}
     for lib, path in LICENSES.items():

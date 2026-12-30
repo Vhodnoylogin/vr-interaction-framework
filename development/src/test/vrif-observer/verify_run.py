@@ -1334,7 +1334,8 @@ def verify_suite(run, initial, suite):
 
 def verify_release(run, directory, initial, editor=None):
     """Match the bytes packaged for MO2 to the actual pre-dispatch VFS winners."""
-    packages = {"VRIF-Player-Slots":{"SKSE/Plugins/BodySlots.dll","SKSE/Plugins/BodySlots/player-slots.json"}}
+    packages = {"VRIF-Player-Slots":{"SKSE/Plugins/BodySlots.dll","SKSE/Plugins/BodySlots/player-slots.json",
+                                      "SKSE/Plugins/BodySlots/player-controls.json"}}
     if initial["pouchFlags"] & 1:
         packages["Body-Pouches-2"] = {"SKSE/Plugins/BodyPouches.dll","BodyPouches.esp",
                                       "SKSE/Plugins/bodypouches/bodypouches2.json"}
@@ -1381,6 +1382,7 @@ def verify_native_slots(run):
 
 def verify_settings(run, initial):
     verify_unchanged(run,"BodySlots/player-slots.json")
+    verify_unchanged(run,"BodySlots/player-controls.json")
     if initial["pouchFlags"] & 1:
         verify_unchanged(run,"bodypouches/bodypouches2.json")
 

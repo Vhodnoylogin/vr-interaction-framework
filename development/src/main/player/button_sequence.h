@@ -1,24 +1,8 @@
 #pragma once
-#include "body_slots_player_input_api.h"
+#include "control_map.h"
 #include <algorithm>
 
 namespace body_slots::player {
-inline bool bound(const PlayerButtonActions& b) noexcept {
-    return b.tap || b.hold || b.doubleTap || b.pull;
-}
-inline const PlayerButtonActions& actions(const PlayerBindings& b, PlayerButton button) noexcept {
-    return button==PlayerButton::Trigger ? b.trigger : b.grip;
-}
-inline PlayerInputCallback callback(const PlayerButtonActions& b, PlayerGesture kind) noexcept {
-    switch(kind) {
-    case PlayerGesture::Tap:       return b.tap;
-    case PlayerGesture::Hold:      return b.hold;
-    case PlayerGesture::DoubleTap: return b.doubleTap;
-    case PlayerGesture::Pull:      return b.pull;
-    default:                      return nullptr;
-    }
-}
-
 // Pure, single-button recognizer. The caller owns target continuity, input
 // edges and dispatch. No callbacks run here and no gameplay action is implied.
 class ButtonSequence {
@@ -37,18 +21,14 @@ public:
     void clear() noexcept { phase_=Phase::Idle; }
 
     void begin(PlayerButton button, std::uint64_t frame, double now,
-               const PlayerBindings* bindings, bool inventory) noexcept {
+               ButtonTiming timing) noexcept {
         phase_=Phase::Down;
         firstFrame_=frame;
         presses_=1;
         started_=now;
         button_=button;
-        const auto& map=bindings ? actions(*bindings,button) : PlayerButtonActions{};
-        // A stock hold enters layout editing after 1.5 seconds. A pull-only
-        // binding can wait while the hand stays still inside the zone.
-        hold_=map.hold ? (bindings->holdMs ? bindings->holdMs*.001 : .60) :
-              (inventory && button==PlayerButton::Grip ? 1.5 : 0.);
-        gap_=map.doubleTap ? (bindings->doubleTapMs ? bindings->doubleTapMs*.001 : .30) : 0.;
+        hold_=timing.holdMs*.001;
+        gap_=timing.doubleTapMs*.001;
     }
     void second(double now) noexcept {
         phase_=Phase::Down;

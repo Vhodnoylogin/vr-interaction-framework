@@ -10,6 +10,7 @@ namespace HiggsPluginAPI { struct IHiggsInterface001; }
 namespace body_slots::player::backend {
 using Id = std::uint32_t;
 bool connect();
+bool russianGame();
 bool active();
 bool nativeAction(Id side);
 void listenForClaims();

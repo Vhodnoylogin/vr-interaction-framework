@@ -1,4 +1,5 @@
 #pragma once
+#include <chrono>
 #include <cstdint>
 #include <vector>
 
@@ -12,5 +13,5 @@ void start() noexcept;
 void reset() noexcept;
 std::vector<SavedBinding> save();
 void restore(const std::vector<SavedBinding>& bindings) noexcept;
-void tick() noexcept;
+void tick(std::chrono::steady_clock::time_point now=std::chrono::steady_clock::now()) noexcept;
 } // namespace body_slots::player

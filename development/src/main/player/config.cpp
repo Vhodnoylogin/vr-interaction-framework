@@ -37,8 +37,7 @@ std::uint32_t categories(const json& list) {
     }
     return mask;
 }
-} // namespace
-Settings ParseSettings(std::string_view bytes) {
+json document(std::string_view bytes) {
     require(!bytes.empty() && bytes.size() <= kConfigBytes, "config size out of range");
     std::vector<std::set<std::string>> objects;
     const auto root = json::parse(bytes, [&](int depth, json::parse_event_t event, json& value) {
@@ -50,6 +49,67 @@ Settings ParseSettings(std::string_view bytes) {
         return true;
     });
     require(root.is_object() && root.at("version").is_number_integer() && root.at("version") == 1, "unknown schema");
+    return root;
+}
+Command command(const json& token, PlayerButton button, PlayerGesture gesture) {
+    using G=PlayerGesture;
+    if (token=="none") return Command::None;
+    if (token=="inspect") return Command::Inspect;
+    if (token=="equip") return Command::Equip;
+    if (token=="stow" && gesture!=G::Pull) return Command::Stow;
+    // Only an active grip can submit a subsequent HIGGS pickup.
+    if (token=="draw" && button==PlayerButton::Grip && (gesture==G::Hold || gesture==G::Pull))
+        return Command::Draw;
+    if (token=="edit" && gesture==G::Hold) return Command::Edit;
+    throw std::invalid_argument("action unavailable for this button or gesture");
+}
+void overlay(ControlMap& map,const json& overrides) {
+    require(overrides.is_object(),"expected a control map");
+    for (const auto& [key,value] : overrides.items()) {
+        if (key=="holdMs" || key=="doubleTapMs") {
+            require(value.is_number_unsigned() && value>=1 && value<=15000,"expected 1..15000 milliseconds");
+            (key=="holdMs" ? map.holdMs : map.doubleTapMs)=value.get<std::uint32_t>();
+            continue;
+        }
+        require((key=="grip" || key=="trigger") && value.is_object(),"expected grip or trigger");
+        auto button=key=="trigger" ? PlayerButton::Trigger : PlayerButton::Grip;
+        auto& b=key=="trigger" ? map.trigger : map.grip;
+        for (const auto& [event,action] : value.items()) {
+            if (event=="tap") b.tap=command(action,button,PlayerGesture::Tap);
+            else if (event=="doubleTap") b.doubleTap=command(action,button,PlayerGesture::DoubleTap);
+            else if (event=="hold") b.hold=command(action,button,PlayerGesture::Hold);
+            else if (event=="pull") b.pull=command(action,button,PlayerGesture::Pull);
+            else throw std::invalid_argument("unknown player gesture");
+        }
+    }
+}
+} // namespace
+ControlSettings ParseControls(std::string_view bytes) {
+    const auto root=document(bytes);
+    for (const auto& [name,_] : root.items())
+        require(name=="version" || name=="language" || name=="defaults" || name=="slots","unknown control setting");
+    ControlSettings settings;
+    const auto language=root.value("language",std::string("auto"));
+    if (language=="ru") settings.language=Language::Russian;
+    else if (language=="en") settings.language=Language::English;
+    else require(language=="auto","unknown notification language");
+    if (root.contains("defaults")) overlay(settings.defaults,root.at("defaults"));
+    if (root.contains("slots")) {
+        const auto& rows=root.at("slots");
+        require(rows.is_object() && rows.size()<=48,"expected up to 48 slot overrides");
+        for (const auto& [key,bindings] : rows.items()) {
+            char id[64]{};
+            copy(id,key);
+            require(detail::ValidString(id,sizeof(id),true),"invalid slot id");
+            auto map=settings.defaults;
+            overlay(map,bindings);
+            settings.slots.emplace(key,map);
+        }
+    }
+    return settings;
+}
+Settings ParseSettings(std::string_view bytes) {
+    const auto root=document(bytes);
     require(root.size() == 2, "unknown root member");
     const auto& rows = root.at("slots");
     require(rows.is_array() && rows.size() <= 48, "expected 0..48 slots");

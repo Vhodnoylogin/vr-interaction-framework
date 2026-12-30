@@ -93,6 +93,8 @@ class PlayerPackages(unittest.TestCase):
         self.assertFalse(any(k.endswith(".esp") or "eitherhand" in k for k in installed))
         self.assertIn("skse/plugins/bodyslots.dll",installed)
         self.assertIn("skse/plugins/bodyslots/player-slots.json",installed)
+        self.assertIn("skse/plugins/bodyslots/player-controls.json",installed)
+        self.assertIn("docs/vrif-player-slots/examples/player-controls.json",installed)
         self.assertFalse(any("bodypouches" in k for k in installed))
 
 
