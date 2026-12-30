@@ -1050,6 +1050,7 @@ class Evidence(unittest.TestCase):
             with zipfile.ZipFile(package,"x") as archive:
                 for path,payload in files.items():
                     archive.writestr(path,payload)
+                archive.writestr("docs/VRIF-Player-Slots/examples/player-controls.json",b"preset")
             def digest(payload):
                 return hashlib.sha256(payload).hexdigest()
             (root/"SHA256SUMS.txt").write_text(digest(package.read_bytes())+"  "+package.name+"\n",encoding="ascii")
@@ -1062,6 +1063,15 @@ class Evidence(unittest.TestCase):
             initial = dict(pouchFlags=0,eitherHand=False)
             evidence()
             verify_release(root,root,initial)
+            with self.assertRaises(ValueError):
+                verify_release(root,root,initial,controls_example=True)
+            rows[2]["sha256"]=digest(b"preset")
+            evidence()
+            verify_release(root,root,initial,controls_example=True)
+            with self.assertRaises(ValueError):
+                verify_release(root,root,initial)
+            rows[2]["sha256"]=digest(b"control-map")
+            evidence()
             (root/"packages").mkdir()
             nested = root/"packages"/package.name
             nested.write_bytes(package.read_bytes())

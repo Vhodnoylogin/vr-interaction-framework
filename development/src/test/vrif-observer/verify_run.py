@@ -1314,6 +1314,11 @@ def verify_suite(run, initial, suite):
     full = suite == "full"
     require(initial["eitherHand"] is full and bool(initial["pouchFlags"] & 1) is full and
             initial["slotCount"] == (5 if full else 4), "wrong live plugin combination")
+    verify_modules(run, initial, full)
+
+
+def verify_modules(run, initial, full):
+    """Check binary provenance separately from the expected slot registrations."""
     process = initial["process"]
     termination = load(run/"result.json")["gameTermination"]
     game = termination["game"]
@@ -1329,10 +1334,10 @@ def verify_suite(run, initial, suite):
     for name in [*NEXUS_DLLS, "BodySlots.dll", "BodyPouches.dll", "EitherHand.dll"]:
         required = full or name not in ("BodyPouches.dll", "EitherHand.dll")
         require(loaded.count(name.casefold()) == int(required), "unexpected SKSE load status "+name)
-    print("verified", suite, "modules and public VRIK 0.8.9, HIGGS 1.10.10, PLANCK 0.8.3")
+    print("verified", "full" if full else "core", "modules and public VRIK 0.8.9, HIGGS 1.10.10, PLANCK 0.8.3")
 
 
-def verify_release(run, directory, initial, editor=None):
+def verify_release(run, directory, initial, editor=None, *, controls_example=False):
     """Match the bytes packaged for MO2 to the actual pre-dispatch VFS winners."""
     packages = {"VRIF-Player-Slots":{"SKSE/Plugins/BodySlots.dll","SKSE/Plugins/BodySlots/player-slots.json",
                                       "SKSE/Plugins/BodySlots/player-controls.json"}}
@@ -1356,6 +1361,10 @@ def verify_release(run, directory, initial, editor=None):
                 payload = archive.read(item)
                 if editor and item.endswith("/player-slots.json"):
                     payload = editor.read_bytes()
+                if controls_example and item.endswith("/player-controls.json"):
+                    example = "docs/VRIF-Player-Slots/examples/player-controls.json"
+                    require(archive.namelist().count(example) == 1, "missing or duplicate bundled preset")
+                    payload = archive.read(example)
                 require(vfs_winner(run, item)["sha256"] == hashlib.sha256(payload).hexdigest(),
                         "installed bytes differ from selected package or editor export "+item)
         print("matched VFS files for", path.name, digest[:12])
