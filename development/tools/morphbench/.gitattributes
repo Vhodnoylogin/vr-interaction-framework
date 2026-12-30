@@ -1,0 +1,4 @@
+addon/* text eol=lf
+*.py text eol=lf
+*.md text eol=lf
+qa/* text eol=lf
