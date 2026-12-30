@@ -151,6 +151,8 @@ if(Python3_Interpreter_FOUND)
     if(BODY_SLOTS_PLAYER)
         add_test(NAME player_observer_checks COMMAND "${Python3_EXECUTABLE}" -I -B
             "${CMAKE_CURRENT_SOURCE_DIR}/development/src/test/vrif-observer/test_evidence.py")
+        add_test(NAME player_input_evidence COMMAND "${Python3_EXECUTABLE}" -I -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/development/src/test/vrif-input/test_input.py")
         add_test(NAME player_region_observer_checks COMMAND "${Python3_EXECUTABLE}" -I -B
             "${CMAKE_CURRENT_SOURCE_DIR}/development/src/test/vrif-regions/test_regions.py")
         find_program(PLAYER_NODE_EXECUTABLE NAMES node)

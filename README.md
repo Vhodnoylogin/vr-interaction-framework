@@ -8,7 +8,15 @@ This repository builds the manager, C++ SDK and MorphBench editor. The manager w
 
 Start with the [installation and controls guide](development/docs/player-slots.md) ([русский](development/docs/player-slots.ru.md)) and the [MorphBench slot editor](development/tools/morphbench/README.ru.md). Build with `development/tools/build_player.py` and package with `development/tools/package_player.py`. The playable build uses the published VRIK and HIGGS interfaces. PLANCK 0.8.3 was present in gameplay trials. It retains `BodySlots.dll`, SDK names, exported functions, messaging recipients, install paths and persistent provider keys for compatibility. See the [naming policy](development/docs/naming.md).
 
-**Local alpha.** In Skyrim Autotest the standalone build completed the 46-step MorphBench layout check. With both companions installed, the 122-step test restored a filled bag, a shield and a greatsword from one save. The VR test environment reproduced an access violation during process shutdown with HIGGS 1.10.10, including a control with VRIK and HIGGS without VRIF, its add-ons, PLANCK or the optional test observers. Gameplay observations and a successful process exit are separate checks. See the [observed results and limitations](development/src/test/vrif-observer/validation.ru.md) and [gameplay checks](development/src/test/vrif-observer/README.md).
+### Player Slots 0.4.0-alpha.1
+
+With the default settings, Grip handles storage, drawing and placement. Trigger has no slot action. For a first experiment with Trigger, try the [example mapping](development/docs/player-slots.md#optional-button-mapping). A binding belongs to a specific slot and button. The framework can filter a digital press for Skyrim. Analog axes, other plugins and native holsters may still respond.
+
+In Skyrim VR with virtual Vive controllers, the SDK test zone received all eight gestures. The player preset equipped a stored sword on a Trigger tap without a companion plugin. In separate runs Body Pouches 2 accepted and returned a potion and Either Hand checked both hands against the real number of greatswords. **All six processes crashed during shutdown on the tested stock stack.** This is an alpha for isolated testing. See the [per-run outcomes](development/src/test/vrif-input/validation.ru.md) and [reproduction steps](development/src/test/vrif-input/README.md).
+
+### Earlier gameplay evidence
+
+In Skyrim Autotest the earlier standalone build completed the 46-step MorphBench layout check. With both companions installed, the 122-step test restored a filled bag, a shield and a greatsword from one save. The VR test environment reproduced an access violation during process shutdown with HIGGS 1.10.10, including a control with VRIK and HIGGS without VRIF, its add-ons, PLANCK or the optional test observers. Gameplay observations and a successful process exit are separate checks. See the [observed results and limitations](development/src/test/vrif-observer/validation.ru.md) and [gameplay checks](development/src/test/vrif-observer/README.md).
 
 ## Earlier framework builds and extended integration
 
