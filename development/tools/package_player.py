@@ -16,7 +16,8 @@ LICENSES = {"commonlibsse": "LICENSE", "fmt": "LICENSE", "spdlog": "LICENSE",
 def packages(binary, deps):
     dll = (binary/"BodySlots.dll").read_bytes()
     required = (b"SKSEPlugin_Load", b"SKSEPlugin_Query", b"BodySlots_QueryPlayerInterface",
-                b"BodySlots_QueryStockGrabInterface", b"BodySlots_CopyPlayerReceipts")
+                b"BodySlots_QueryStockGrabInterface", b"BodySlots_CopyPlayerReceipts",
+                b"BodySlots_QueryPlayerInputInterface")
     if not dll.startswith(b"MZ") or any(key not in dll for key in required):
         raise ValueError("Expected the playable stock adapter")
     docs = "docs/VRIF-Player-Slots/"
@@ -28,12 +29,14 @@ def packages(binary, deps):
         notice = (deps/(lib+"-src")/path).read_bytes()
         main[docs+f"licenses/{lib}.txt"] = notice.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
     sdk = {f"include/{name}": (DEV/"include"/name).read_bytes() for name in
-           ("body_slots_api.h", "body_slots_player_api.h", "body_slots_client.h")}
+           ("body_slots_api.h", "body_slots_player_api.h", "body_slots_client.h",
+            "body_slots_player_input_api.h", "body_slots_input_client.h")}
     sdk["README.md"] = (DEV/"docs/player-api.md").read_bytes()
-    sdk["examples/player_slot.cpp"] = (DEV/"examples/player_slot.cpp").read_bytes()
+    for path in ("examples/player_slot.cpp", "examples/player_input.cpp"):
+        sdk[path] = (DEV/path).read_bytes()
     sdk["LICENSE"] = (ROOT/"LICENSE").read_bytes()
-    return {"VRIF-Player-Slots-0.3.0-alpha": main,
-            "VRIF-Player-SDK-0.3.0-alpha": sdk}
+    return {"VRIF-Player-Slots-0.4.0-alpha.1": main,
+            "VRIF-Player-SDK-0.4.0-alpha.1": sdk}
 
 
 def archive(files, path):

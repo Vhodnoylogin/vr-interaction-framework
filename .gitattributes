@@ -7,4 +7,7 @@ LICENSE text eol=crlf
 development/include/body_slots_api.h text eol=crlf
 development/include/body_slots_client.h text eol=lf
 development/include/body_slots_player_api.h text eol=lf
+development/include/body_slots_player_input_api.h text eol=lf
 development/examples/player_slot.cpp text eol=lf
+development/include/body_slots_input_client.h text eol=lf
+development/examples/player_input.cpp text eol=lf

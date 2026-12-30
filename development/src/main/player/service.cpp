@@ -37,6 +37,8 @@ struct Entry {
     PlayerSlot slot{};
     Handle writer{}, revision{}, instance{};
     Id assigned{};
+    PlayerBindings bindings{};
+    bool managed() const { return !slot.Choose && !bindings.structSize; }
 };
 struct Pending {
     Handle instance{}, epoch{}, frame{}, anchor{}, body{}, revision{};
@@ -63,7 +65,7 @@ struct State {
     std::array<Gesture, 2> gestures{};
     std::array<RuntimeRecord, kMaxInstances> records{};
     std::array<Pending,2> pending{};
-    bool started{}, closed{}, leftHanded{};
+    bool started{}, closed{}, leftHanded{}, readsTrigger{};
     void record(Handle epoch, Handle frame, const Intent& intent, Result result, Reason reason=Reason::None,
                 Handle operation=0, Id heldBy=0) {
         latest = {++sequence, generation, epoch, frame, intent.instance, intent.side,
@@ -73,6 +75,7 @@ struct State {
     void cancel() {
         gestures = {};
         for (auto& grip : nativeGrip) grip.reset();
+        for (auto& trigger : nativeTrigger) trigger.reset();
         for (const auto& p : pending) if (p.instance)
             record(p.epoch, 0, {Action::Cancel,p.side,p.instance,p.object},
                    Result::Unconfirmed, Reason::Interrupted, p.operation);
@@ -94,7 +97,7 @@ bool available(const Target& target, const StockGrabFrame& frame) {
         target.row->binding.requiredEquipmentFormId != armor) return false;
     return !armor || grab().ValidateEquipment(frame.epoch, frame.frame, armor) == Status::Ok;
 }
-Status add(const PlayerSlot& slot, bool external) {
+Status add(const PlayerSlot& slot, bool external, const PlayerBindings* input=nullptr) {
     auto& data = state();
     const auto& d = slot.definition;
     if (data.closed) return Status::Unavailable;
@@ -102,8 +105,11 @@ Status add(const PlayerSlot& slot, bool external) {
     if (slot.structSize != sizeof(slot) || slot.flags > 1 || slot.priority < -100 || slot.priority > 100 ||
         detail::ValidateDefinition(d) != Status::Ok || !slot.label[0] || !std::memchr(slot.label, 0, sizeof(slot.label)))
         return Status::InvalidArgument;
-    if (external && (!std::strcmp(d.provider, kOwner) || !slot.Accept || !slot.Choose || !slot.DidStore || !slot.Clear))
-        return Status::InvalidArgument;
+    if (external) {
+        if (!std::strcmp(d.provider, kOwner)) return Status::InvalidArgument;
+        const bool noStorage=input && !slot.Accept && !slot.Choose && !slot.DidStore && !slot.Clear;
+        if (!noStorage && (!slot.Accept || !slot.Choose || !slot.DidStore || !slot.Clear)) return Status::InvalidArgument;
+    }
     SlotVisualSpec visual{sizeof(SlotVisualSpec)};
     std::memcpy(visual.holderModel, slot.holder, sizeof(slot.holder));
     if (detail::ValidateRuntimeVisual(visual) != Status::Ok) return Status::InvalidArgument;
@@ -126,8 +132,28 @@ Status add(const PlayerSlot& slot, bool external) {
         return result;
     }
     data.entries.push_back({slot, writer, committed.definitionRevision});
+    if (input) {
+        data.entries.back().bindings=*input;
+        data.readsTrigger|=bound(input->trigger);
+    }
     return Status::Ok;
 }
+Status BS_CALL registerInput(const PlayerSlot* spec, const PlayerBindings* bindings) noexcept {
+    if (!spec || spec->structSize!=sizeof(*spec) || !bindings || bindings->structSize!=sizeof(*bindings) ||
+        bindings->reserved || bindings->holdMs>15000 || bindings->doubleTapMs>15000 ||
+        (!bound(bindings->grip) && !bound(bindings->trigger)) ||
+        (bindings->holdMs && !bindings->grip.hold && !bindings->trigger.hold) ||
+        (bindings->doubleTapMs && !bindings->grip.doubleTap && !bindings->trigger.doubleTap))
+        return Status::InvalidArgument;
+    try {
+        auto slot=*spec;
+        // The generic definition registry requires a valid mask even for
+        // action zones. The player route never puts content into these.
+        if (!slot.Choose && !slot.definition.contentMask) slot.definition.contentMask=AllContent;
+        return add(slot,true,bindings);
+    } catch (...) { return Status::InternalError; }
+}
+const PlayerInputApi inputApi{sizeof(PlayerInputApi),kPlayerInputApiVersion,registerInput};
 Status BS_CALL registerSlot(const PlayerSlot* spec) noexcept {
     try { return spec ? add(*spec, true) : Status::InvalidArgument; }
     catch (...) { return Status::InternalError; }
@@ -208,14 +234,14 @@ bool edit(const RuntimeView& view, const RuntimeRecord& row, const float* hand, 
     return editor().ApplyCustomization(data.customizer, &spec, view.saveGeneration, view.viewRevision, &committed) == Status::Ok;
 }
 bool equippedCategory(Id bit) { return bit == Weapon || bit == Shield || bit == Torch; }
-InputItem inputItem(const StockGrabFrame& frame, Id side, const PlayerEquipment& adapter) {
+InputItem inputItem(const StockGrabFrame& frame, Id side, const PlayerEquipment& adapter, bool triggerEdge) {
     const auto& hand=frame.hands[side-1];
     const auto& before=frame.before[side-1];
     if (hand.holding || before.holding) {
         const auto base=(hand.holding ? hand.held : before.held).baseFormId;
         return {0,base,base ? backend::category(base) : 0};
     }
-    if (!hand.gripDown || before.gripDown) return {};
+    if (!triggerEdge && (!hand.gripDown || before.gripDown)) return {};
     const auto raw=backend::equipped(side);
     const auto base=raw && adapter.Original ? adapter.Original(adapter.context,raw) : raw;
     return {raw,base,base ? backend::category(base) : 0};
@@ -250,7 +276,8 @@ void execute(Entry& entry, Intent intent, const RuntimeView& view, const Target&
         else entry.assigned = base;
         finish(Result::Confirmed, "сохранено");
     };
-    auto conflict = [&](Reason reason) {finish(Result::Rejected,"конфликт действий",reason);};
+    const bool custom=intent.input.kind!=PlayerGesture::None;
+    auto conflict = [&](Reason reason) {if (!custom) finish(Result::Rejected,"конфликт действий",reason);};
     if (!available(target, frame)) return conflict(Reason::StaleEvidence);
     const auto& otherPending = data.pending[other-1];
     if (otherPending.instance==intent.instance || used.first.instance==intent.instance)
@@ -260,6 +287,15 @@ void execute(Entry& entry, Intent intent, const RuntimeView& view, const Target&
     if (used.bothChannels) return conflict(Reason::EquipmentConflict);
     const bool second=used.first.instance!=0;
     used.first=intent;
+    if (custom) {
+        auto fn=callback(actions(entry.bindings,intent.input.button),intent.input.kind);
+        if (!fn || hand.holding || backend::equipped(intent.side)!=intent.equipped) return;
+        intent.input.generation=view.saveGeneration;
+        // Dispatch only. A consumer callback is not a stock transfer receipt.
+        try { fn(s.context,&intent.input); }
+        catch (...) { backend::log("Player input handler threw"); }
+        return;
+    }
     if (intent.action == Action::Moving) return finish(Result::Ready, "переместите руку и отпустите хват");
     if (intent.action == Action::Move || intent.action == Action::Clear) {
         const bool clear = intent.action == Action::Clear;
@@ -391,7 +427,7 @@ void updatePreviews(std::span<const Target> targets, bool changed) {
     std::array<backend::Preview,kMaxPlayerSlots> items{};
     std::size_t n{};
     for (auto& entry : data.entries) {
-        if (!entry.assigned || entry.slot.Choose) continue;
+        if (!entry.assigned || !entry.managed()) continue;
         if (std::none_of(items.begin(), items.begin()+n, [&](auto& p) { return p.form == entry.assigned; }))
             items[n++].form = entry.assigned;
     }
@@ -404,7 +440,7 @@ void updatePreviews(std::span<const Target> targets, bool changed) {
         }
     }
     for (const auto& entry : data.entries) {
-        if (entry.slot.Choose) continue;
+        if (!entry.managed()) continue;
         auto* t = findTarget(targets, entry.instance);
         if (!t) continue;
         const auto& row = *t->row;
@@ -467,11 +503,16 @@ void run() {
         for (Id j = 0; j < view.count; ++j) {
             auto& row = data.records[j];
             if (row.configured.instance.instanceHandle != entry.instance) continue;
-            storage[count++] = {&entry.slot, &row};
+            storage[count++] = {&entry.slot, &row, entry.bindings.structSize ? &entry.bindings : nullptr};
             break;
         }
     }
     std::span<const Target> targets(storage.data(), count);
+    // HIGGS EnableTrigger affects grab eligibility only. Opted-in trigger
+    // bindings use the physical bit from this exact same published frame.
+    StockGrabFrame physical{sizeof(StockGrabFrame), kStockGrabApiVersion};
+    const bool raw=data.readsTrigger && grab().base.base.CopyFrame(&physical)==Status::Ok &&
+                   physical.eventsComplete && physical.epoch==frame.epoch && physical.frame==frame.frame;
     const auto external = backend::reservedHands();
     bool reserved[2] = {backend::nativeAction(Left) || (external & Left),
                         backend::nativeAction(Right) || (external & Right)};
@@ -481,18 +522,37 @@ void run() {
         advance(pending,targets,view,frame,taken);
     }
     const auto now = std::chrono::duration<double>(Clock::now().time_since_epoch()).count();
-    const auto gripTime = NativeGrip::now();
+    const auto gripTime = NativeButton::now();
     std::array<Intent,2> actions{};
     for (Id side : {Left, Right}) {
         auto& gesture = data.gestures[side-1];
         auto prior = gesture.near();
-        const auto item=reserved[side-1] ? InputItem{} : inputItem(frame,side,data.adapter);
-        const auto intent = gesture.sample(frame, side, targets, now, view.viewRevision, reserved[side-1],item);
+        const auto& control=raw ? physical : frame;
+        const auto& trigger=control.hands[side-1];
+        const auto& oldTrigger=control.before[side-1];
+        const bool down=raw && trigger.triggerDown && !oldTrigger.triggerDown;
+        const auto item=reserved[side-1] ? InputItem{} : inputItem(frame,side,data.adapter,down);
+        const auto intent=gesture.sample(frame,side,targets,now,view.viewRevision,reserved[side-1],
+                                         item,raw ? &physical : nullptr);
         const auto& h = frame.hands[side-1];
         const auto& old = frame.before[side-1];
-        const bool idle = gesture.near() && h.poseValid && !h.holding && !old.holding && !old.gripDown;
-        nativeGrip[side-1].update(gripTime, h.poseValid ? h.device : 0, idle, h.gripDown,
-                                  h.gripDown && !old.gripDown, gesture.armed());
+        const bool idle=h.poseValid && !h.holding && !old.holding && !old.gripDown;
+        nativeGrip[side-1].update(gripTime,h.poseValid ? h.device : 0,idle && gesture.gripNearby(),h.gripDown,
+                                  h.gripDown && !old.gripDown,gesture.started(PlayerButton::Grip));
+        if (data.readsTrigger) nativeTrigger[side-1].update(gripTime,raw && h.poseValid ? h.device : 0,
+            idle && !oldTrigger.triggerDown && !h.gripDown && gesture.triggerNearby(),
+            trigger.triggerDown,down,gesture.started(PlayerButton::Trigger));
+        auto edge=gesture.edge();
+        if (edge.instance) {
+            const auto* owner=findTarget(targets,edge.instance);
+            if (!owner || !available(*owner,frame) || (backend::reservedHands() & side) || backend::nativeAction(side)) {
+                gesture.reset();
+                continue;
+            }
+            edge.generation=generation;
+            try { owner->bindings->observe(owner->slot->context,&edge); }
+            catch (...) { gesture.reset(); backend::log("Player input observer threw"); continue; }
+        }
         if (gesture.near() && gesture.near() != prior) {
             auto* near = findTarget(targets, gesture.near());
             if (near && !near->slot->flags) backend::pulse(frame.hands[side-1].device, 700);
@@ -511,11 +571,11 @@ void run() {
         if (!action.instance) continue;
         used.busy |= backend::reservedHands();
         if ((used.busy & action.side) || backend::nativeAction(action.side)) {
-            data.record(frame.epoch,frame.frame,action,Result::Rejected,Reason::Busy);
+            if (!action.input.instance) data.record(frame.epoch,frame.frame,action,Result::Rejected,Reason::Busy);
             continue;
         }
         if (order(used.first.action)==2) {
-            data.record(frame.epoch,frame.frame,action,Result::Rejected,Reason::SlotConflict);
+            if (!action.input.instance) data.record(frame.epoch,frame.frame,action,Result::Rejected,Reason::SlotConflict);
             continue;
         }
         if (const auto* chosen = findTarget(targets, action.instance)) {
@@ -583,7 +643,7 @@ void reset() noexcept {
 }
 std::vector<SavedBinding> save() {
     std::vector<SavedBinding> out;
-    for (const auto& e : state().entries) if (e.assigned && !e.slot.Choose) {
+    for (const auto& e : state().entries) if (e.assigned && e.managed()) {
         SavedBinding row{};
         std::memcpy(row.key, e.slot.definition.key, sizeof(row.key));
         row.base = e.assigned;
@@ -593,12 +653,17 @@ std::vector<SavedBinding> save() {
 }
 void restore(const std::vector<SavedBinding>& bindings) noexcept {
     for (const auto& row : bindings) for (auto& e : state().entries)
-        if (!e.slot.Choose && std::memcmp(row.key, e.slot.definition.key, sizeof(row.key)) == 0) e.assigned = row.base;
+        if (e.managed() && std::memcmp(row.key, e.slot.definition.key, sizeof(row.key)) == 0) e.assigned = row.base;
 }
 void tick() noexcept {
     try { run(); } catch (...) { state().invalidate(); }
 }
 } // namespace body_slots::player
+extern "C" __declspec(dllexport) const body_slots::PlayerInputApi* BS_CALL
+BodySlots_QueryPlayerInputInterface(std::uint32_t version, std::uint32_t size) noexcept {
+    return version==body_slots::kPlayerInputApiVersion && size==sizeof(body_slots::PlayerInputApi) ?
+        &body_slots::player::inputApi : nullptr;
+}
 extern "C" __declspec(dllexport) const body_slots::PlayerApi* BS_CALL
 BodySlots_QueryPlayerInterface(std::uint32_t version, std::uint32_t size) noexcept {
     return version == body_slots::kPlayerApiVersion && size == sizeof(body_slots::PlayerApi) ?

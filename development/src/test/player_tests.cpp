@@ -17,6 +17,7 @@ using namespace body_slots;
 using namespace body_slots::player;
 using namespace body_slots::detail;
 extern "C" const PlayerApi* BS_CALL BodySlots_QueryPlayerInterface(std::uint32_t, std::uint32_t) noexcept;
+extern "C" const PlayerInputApi* BS_CALL BodySlots_QueryPlayerInputInterface(std::uint32_t, std::uint32_t) noexcept;
 extern "C" Status BS_CALL BodySlots_CopyPlayerReceipts(PlayerReceipts*) noexcept;
 extern "C" const Api* BS_CALL BodySlots_QueryInterface(std::uint32_t, std::uint32_t) noexcept;
 static int checks{};
@@ -236,7 +237,7 @@ void gestureTests() {
     CHECK(!relocate(r,p,result));
 }
 void controllerTests() {
-    NativeGrip gate;
+    NativeButton gate;
     CHECK(!gate.consumes(1,0));
     gate.update(1000,2,true,false,false,false);
     CHECK(gate.consumes(1,1000) && !gate.consumes(0,1001) && !gate.consumes(2,1001));
@@ -706,8 +707,159 @@ void offsetRegionTests() {
     CHECK(ComposeSlotTransform(def,anchor,bag.world,bag.regionCenter,bag.radius));
     CHECK(distance2(palm,bag.regionCenter)==0);
 }
+// Fresh process, same publication/stock/runtime code as the legacy fixture.
+void inputServiceTests() {
+    using namespace fixture;
+    using G=PlayerGesture;
+    using B=PlayerButton;
+    api=BodySlots_QueryPlayerInterface(1,sizeof(PlayerApi));
+    auto query=BodySlots_QueryPlayerInputInterface;
+    CHECK(api && !query(2,sizeof(PlayerInputApi)) && !query(1,sizeof(PlayerInputApi)-1));
+    auto* input=query(kPlayerInputApiVersion,sizeof(PlayerInputApi));
+    CHECK(input && input->version==1 && input->structSize==sizeof(PlayerInputApi));
+    CHECK(BodySlots_QueryInterface(1,sizeof(Api))->RegisterObserver(&reader)==Status::Ok);
+    struct Trace {
+        std::vector<PlayerInputEvent> edges, events;
+        bool reserveAfterRelease{};
+    };
+    static Trace left,right;
+    auto slot=ParseSettings(R"({"version":1,"slots":[{"id":"command","position":[-13,14,0],"anchor":"NPC Pelvis [Pelv]","radius":8}]})").slots.at(0);
+    slot.context=&left;
+    slot.definition.contentMask=0;
+    slot.priority=30;
+    PlayerBindings b{sizeof(PlayerBindings)};
+    b.observe=[](void* ctx,const PlayerInputEvent* e) {
+        auto& log=*static_cast<Trace*>(ctx);
+        log.edges.push_back(*e);
+        if (e->kind==G::Release && log.reserveAfterRelease) fixture::blocked=e->physicalHand;
+    };
+    b.trigger.tap=[](void* ctx,const PlayerInputEvent* e) { static_cast<Trace*>(ctx)->events.push_back(*e); };
+    auto invalid=[&](const PlayerSlot& s,const PlayerBindings& options) {
+        CHECK(input->RegisterSlot(&s,&options)==Status::InvalidArgument);
+    };
+    invalid(slot,b); // reserved provider
+    std::memset(slot.definition.provider,0,sizeof(slot.definition.provider));
+    std::strcpy(slot.definition.provider,"external.input");
+    CHECK(input->RegisterSlot(nullptr,&b)==Status::InvalidArgument);
+    CHECK(input->RegisterSlot(&slot,nullptr)==Status::InvalidArgument);
+    auto bad=slot;
+    --bad.structSize; invalid(bad,b);
+    bad=slot; bad.Choose=[](void*,const PlayerStock*,unsigned){return 0u;}; invalid(bad,b);
+    CHECK(api->RegisterSlot(&slot)==Status::InvalidArgument);
+    auto opts=b;
+    opts.structSize--; invalid(slot,opts);
+    opts=b; opts.trigger={}; invalid(slot,opts); // observing alone cannot take a button
+    opts=b; opts.reserved=1; invalid(slot,opts);
+    opts=b; opts.holdMs=100; invalid(slot,opts);
+    opts=b; opts.doubleTapMs=100; invalid(slot,opts);
+    opts=b; opts.trigger.hold=b.trigger.tap; opts.holdMs=15001; invalid(slot,opts);
+    opts=b; opts.grip.doubleTap=b.trigger.tap; opts.doubleTapMs=15001; invalid(slot,opts);
+    CHECK(input->RegisterSlot(&slot,&b)==Status::Ok);
+    CHECK(input->RegisterSlot(&slot,&b)==Status::Conflict);
+
+    // The same owner registers an inventory slot, overrides only its Grip Tap.
+    auto hybrid=slot;
+    hybrid.definition.contentMask=AllContent;
+    hybrid.definition.position[0]=13;
+    hybrid.context=&right;
+    std::strcpy(hybrid.definition.key,"hybrid");
+    hybrid.Accept=[](void*,unsigned){return true;};
+    hybrid.Choose=[](void*,const PlayerStock*,unsigned){return 0u;};
+    hybrid.DidStore=[](void*,unsigned form){selected=form; ++stores;};
+    hybrid.Clear=[](void*){selected=0;};
+    opts=b; opts.grip.tap=b.trigger.tap; opts.trigger={};
+    CHECK(input->RegisterSlot(&hybrid,&opts)==Status::Ok);
+    CHECK(api->RegisterSlot(&hybrid)==Status::Conflict);
+    const auto validOptions=b;
+    slot.context=hybrid.context=nullptr; opts={}; b={}; // registration copied the tables
+    start(); tick(); idle(); idle();
+    CHECK(view.count==6 && row("command").insideHands==Left && row("hybrid").available);
+    CHECK(input->RegisterSlot(&slot,&validOptions)==Status::Unavailable);
+    auto trigger=[]() {rest(); frame.hands[0].triggerDown=1; push();};
+    const auto baseline=receipts().hands[0].event.sequence;
+    equipped[0]=10;
+    trigger(); idle();
+    CHECK(left.events.size()==1 && left.edges.size()==2 && right.events.empty());
+    const auto event=left.events[0];
+    CHECK(event.kind==G::Tap && event.button==B::Trigger && event.inside && event.equipped==10);
+    CHECK(event.generation==view.generation && event.epoch==view.epoch && event.frame==view.frame);
+    CHECK(event.firstFrame==event.frame-1 && event.instance==row("command").instance && event.physicalHand==Left);
+    CHECK(left.edges[0].kind==G::Press && left.edges[1].kind==G::Release && left.edges[0].generation==view.generation);
+    CHECK(equipped[0]==10 && save().empty() && receipts().hands[0].event.sequence==baseline);
+    CHECK(!calls && !requests && !stores && !removals);
+    // Trigger-only command overlaps the stock belt. Grip remains stock.
+    press(); idle();
+    CHECK(!equipped[0] && row("waist.left").assignment==10 && !row("command").assignment);
+    CHECK(left.events.size()==1 && left.edges.size()==2 && save().size()==1);
+    CHECK(receipts().hands[0].event.action==PlayerAction::Stow);
+    const auto afterStow=receipts().hands[0].event.sequence;
+    SavedBinding fake{"command",11};
+    restore({fake}); idle();
+    CHECK(!row("command").assignment && save().size()==1);
+    blocked=Left; trigger(); idle(); blocked=0; idle();
+    native=true; trigger(); idle(); native=false; idle();
+    CHECK(left.events.size()==1 && left.edges.size()==2);
+    trigger(); equipped[0]=11; idle(); // button release was real, equipment changed
+    CHECK(left.edges.size()==4 && left.events.size()==1);
+    left.reserveAfterRelease=true;
+    trigger(); idle();
+    CHECK(blocked==Left && left.edges.size()==6 && left.events.size()==1);
+    left.reserveAfterRelease=false; blocked=0; idle();
+    trigger(); active=false; push(false); active=true; idle(); idle();
+    CHECK(left.edges.size()==7 && left.events.size()==1);
+    CHECK(receipts().hands[0].event.sequence==afterStow);
+    // Independent actions on distinct zones on the same update.
+    equipped[1]=10;
+    auto both=[](bool down) {
+        rest();
+        frame.hands[1].position[0]=13;
+        frame.hands[0].triggerDown=frame.hands[1].gripDown=down;
+        push();
+    };
+    both(false); both(true); both(false);
+    CHECK(left.events.size()==2 && right.events.size()==1 && right.edges.size()==2);
+    CHECK(right.events.back().physicalHand==Right && right.events.back().button==B::Grip);
+    CHECK(right.events.back().instance==row("hybrid").instance && equipped[1]==10 && !stores);
+    CHECK(right.events.back().frame==left.events.back().frame);
+    CHECK(!receipts().hands[1].event.sequence && receipts().hands[0].event.sequence==afterStow);
+    // A competing hand can observe its own edge. One action wins per slot/frame.
+    auto shared=[](bool down) {
+        rest();
+        frame.hands[1].position[0]=-13;
+        for (auto& hand : frame.hands) hand.triggerDown=down;
+        push();
+    };
+    shared(false); shared(true); shared(false);
+    CHECK(left.events.size()==3 && left.events.back().physicalHand==Left && left.edges.size()==13);
+    CHECK(!receipts().hands[1].event.sequence && receipts().hands[0].event.sequence==afterStow);
+    // HIGGS world drop does not route to the action-only zone.
+    idle(); world(false); world(false); world(true);
+    CHECK(calls==1 && row("waist.left").assignment==22 && !row("command").assignment);
+    CHECK(left.events.size()==3 && left.edges.size()==13 && !stores);
+    auto hybridWorld=[](bool release) {
+        rest();
+        auto& hand=frame.hands[1];
+        hand.position[0]=13;
+        if (release) {
+            frame.eventCount=1;
+            frame.events[0]={StockGrabEventKind::Dropped,Right,potion};
+        } else {
+            hand.gripDown=hand.holding=1;
+            hand.held=potion;
+        }
+        push();
+    };
+    hybridWorld(false); hybridWorld(false); hybridWorld(true);
+    CHECK(stores==1 && selected==22 && calls==2 && right.events.size()==1);
+    CHECK(save().size()==1 && !row("hybrid").assignment);
+}
 int main(int argc, char** argv) {
     try {
+        if (argc == 2 && !std::strcmp(argv[1],"--input")) {
+            inputServiceTests();
+            std::printf("PASS %d player input service checks\n",checks);
+            return 0;
+        }
         if (argc == 2) {
             std::ifstream stream(argv[1], std::ios::binary);
             CHECK(stream.good());

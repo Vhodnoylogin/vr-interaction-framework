@@ -1,5 +1,5 @@
 #pragma once
-#include "body_slots_player_api.h"
+#include "button_sequence.h"
 #include "body_slots_runtime_api.h"
 #include "body_slots_stock_grab_api.h"
 #include <algorithm>
@@ -12,7 +12,12 @@ namespace body_slots::player {
 struct Target {
     const PlayerSlot* slot;
     const RuntimeRecord* row;
+    const PlayerBindings* bindings{};
     std::uint64_t id() const { return row->configured.instance.instanceHandle; }
+    bool inventory() const { return !bindings || slot->Choose; }
+    bool accepts(PlayerButton button) const {
+        return (button==PlayerButton::Grip && inventory()) || (bindings && bound(actions(*bindings,button)));
+    }
 };
 struct Intent {
     PlayerAction action{};
@@ -20,6 +25,7 @@ struct Intent {
     std::uint64_t instance{};
     StockGrabIdentity object{};
     std::uint32_t equipped{}; // exact equipment form at the start of a tap
+    PlayerInputEvent input{}; // only set for an owner-defined action
 };
 struct InputItem {
     std::uint32_t equipped{}, base{}, category{};
@@ -43,12 +49,13 @@ inline bool before(const PlayerSlot& a, const PlayerSlot& b) {
     return order ? order < 0 : std::strcmp(a.definition.key, b.definition.key) < 0;
 }
 inline const Target* winner(std::span<const Target> targets, unsigned side, const float* hand,
-                            unsigned category=0) noexcept {
+                            unsigned category=0, PlayerButton button=PlayerButton::Grip, bool storage=false) noexcept {
     const Target* best{};
     float bestD{};
     for (auto& t : targets) {
         const auto& row = *t.row;
         if (row.availability || !(row.insideHands & side) || !(row.configured.instance.effective.handMask & side)) continue;
+        if (storage ? !t.inventory() : !t.accepts(button)) continue;
         if (category && !(row.configured.instance.effective.contentMask & category)) continue;
         const float d = distance2(hand, row.regionCenter);
         if (!std::isfinite(d)) continue;
@@ -69,7 +76,7 @@ inline const Target* findTarget(std::span<const Target> targets, std::uint64_t i
 inline const Target* storageTarget(std::span<const Target> slots, unsigned side, const float* hand,
                                    const Target* first, unsigned category) noexcept {
     if (first && category && !(first->row->configured.instance.effective.contentMask & category))
-        if (auto* compatible=winner(slots,side,hand,category)) return compatible;
+        if (auto* compatible=winner(slots,side,hand,category,PlayerButton::Grip,true)) return compatible;
     return first;
 }
 // Convert the displacement of the access center from world back into anchor
@@ -89,124 +96,204 @@ inline bool relocate(const RuntimeRecord& row, const float* hand, float* positio
     return true;
 }
 class Gesture {
-    std::uint64_t epoch_{}, frame_{}, near_{}, armed_{}, body_{}, anchor_{}, revision_{};
-    double time_{}, start_{};
+    using Id=std::uint64_t;
+    using Button=PlayerButton;
+    using Kind=PlayerGesture;
+    struct Pin {
+        Id id{}, body{}, anchor{};
+        Pin()=default;
+        explicit Pin(const Target* t) : id(t->id()), body(t->row->bodyGeneration), anchor(t->row->anchorGeneration) {}
+        bool matches(const Target* t) const {
+            return t && t->id()==id && t->row->bodyGeneration==body && t->row->anchorGeneration==anchor;
+        }
+    };
+    Id epoch_{}, frame_{}, revision_{};
+    Pin near_{}, armed_{}, tap_{};
+    double time_{};
     unsigned device_{}, dropFrames_{};
     StockGrabIdentity drop_{};
-    struct Tap {
-        std::uint64_t id{}, body{}, anchor{};
-        InputItem item;
-    } tap_{};
-    bool moving_{};
-public:
-    std::uint64_t near() const noexcept { return near_; }
-    bool armed() const noexcept { return armed_ != 0; }
-    void reset() noexcept { *this = {}; }
+    InputItem item_{};
+    ButtonSequence sequence_;
+    PlayerInputEvent edge_{};
+    bool moving_{}, gripNearby_{}, triggerNearby_{};
 
-    Intent sample(const StockGrabFrame& frame, unsigned side, std::span<const Target> slots,
-                  double now, std::uint64_t viewRevision, bool busy, InputItem item={}) noexcept {
-        if (side != Left && side != Right) return {};
-        const auto& h = frame.hands[side-1];
-        const auto& old = frame.before[side-1];
-        if (busy || !frame.eventsComplete || frame.eventCount > kMaxStockGrabEvents ||
-            !h.device || !h.poseValid || h.triggerDown || old.triggerDown || !std::isfinite(now)) {
-            reset();
-            return {};
+    PlayerInputEvent event(Kind kind, const Target& t, const StockGrabFrame& frame,
+                           unsigned side, double now) const noexcept {
+        const auto& h=frame.hands[side-1];
+        PlayerInputEvent e{sizeof(PlayerInputEvent),side,sequence_.button(),kind};
+        e.instance=t.id();
+        e.epoch=frame.epoch;
+        e.frame=frame.frame;
+        e.device=h.device;
+        e.equipped=item_.equipped;
+        e.radius=t.row->radius;
+        e.inside=(t.row->insideHands & side)!=0;
+        std::copy_n(h.position,3,e.position);
+        std::copy_n(t.row->regionCenter,3,e.center);
+        sequence_.stamp(e,now);
+        return e;
+    }
+    void observe(Kind kind, const Target& target, const StockGrabFrame& frame, unsigned side, double now) noexcept {
+        if (target.bindings && target.bindings->observe)
+            edge_=event(kind,target,frame,side,now);
+    }
+    // An explicit handler replaces the corresponding built-in operation.
+    // An unbound trigger or an action-only zone cannot start an inventory operation.
+    Intent resolve(Kind kind, const Target& target, std::span<const Target> slots,
+                   const StockGrabFrame& frame, unsigned side, double now) noexcept {
+        if (kind==Kind::None) return {};
+        const auto button=sequence_.button();
+        if (target.bindings && callback(actions(*target.bindings,button),kind))
+            return {PlayerAction::None,side,target.id(),{},item_.equipped,event(kind,target,frame,side,now)};
+        if (button!=Button::Grip || !target.inventory()) return {};
+        if (kind==Kind::Tap) {
+            auto* stow=findTarget(slots,tap_.id);
+            if (tap_.matches(stow) && (stow->row->insideHands & side) &&
+                (stow->row->configured.instance.effective.handMask & side))
+                return {PlayerAction::Stow,side,tap_.id,{0,0,item_.base},item_.equipped};
+        } else if (kind==Kind::Pull) {
+            return {PlayerAction::Draw,side,target.id()};
+        } else if (kind==Kind::Hold) {
+            moving_=true;
+            return {PlayerAction::Moving,side,target.id()};
         }
-        const bool continuous = frame.epoch && frame.epoch == epoch_ && frame.frame == frame_ + 1 &&
-            device_ == h.device && old.device == h.device && old.poseValid && now >= time_ &&
-            now-time_ < 0.25 && viewRevision == revision_;
-        auto* candidate = winner(slots, side, h.position);
-        if (h.holding || old.holding)
-            candidate=storageTarget(slots,side,h.position,candidate,item.category);
-        const auto id = candidate ? candidate->id() : 0;
-        const bool same = candidate && id == near_ && candidate->row->bodyGeneration == body_ &&
-            candidate->row->anchorGeneration == anchor_;
-        if (!continuous) reset();
-        epoch_ = frame.epoch;
-        frame_ = frame.frame;
-        device_ = h.device;
-        time_ = now;
-        revision_ = viewRevision;
-        near_ = id;
-        if (!armed_ && candidate) {
-            body_ = candidate->row->bodyGeneration;
-            anchor_ = candidate->row->anchorGeneration;
-        }
-        if (!continuous) return {};
-        const bool up = old.gripDown && !h.gripDown;
-        const bool down = !old.gripDown && h.gripDown;
+        return {};
+    }
 
-        // World storage needs an observed button release AND the exact subsequent
-        // HIGGS drop, never a free hand, a grab transfer or a synthetic event.
-        if (old.holding || h.holding || dropFrames_) {
-            armed_ = 0;
-            moving_ = false;
-            if (same && up && old.holding && old.held.referenceHandle && old.held.referenceFormId && old.held.baseFormId) {
-                drop_ = old.held;
-                dropFrames_ = 4;
-            }
-            if (!same || h.gripDown || (h.holding && h.held != drop_) ||
-                (frame.hands[2-side].holding && frame.hands[2-side].held == drop_)) dropFrames_ = 0;
-            if (dropFrames_) {
-                --dropFrames_;
-                if (!h.holding) {
-                    dropFrames_ = 0;
-                    if (matches(frame, side, StockGrabEventKind::Dropped, drop_) &&
-                        !matches(frame, Left, StockGrabEventKind::Grabbed, drop_) &&
-                        !matches(frame, Right, StockGrabEventKind::Grabbed, drop_))
-                        return {PlayerAction::StoreWorld, side, id, drop_};
-                }
-            }
-            return {};
+    Intent worldDrop(const StockGrabFrame& frame, unsigned side, bool same) noexcept {
+        const auto& h=frame.hands[side-1];
+        const auto& old=frame.before[side-1];
+        sequence_.clear();
+        moving_=false;
+        if (same && old.gripDown && !h.gripDown && old.holding && old.held.referenceHandle &&
+            old.held.referenceFormId && old.held.baseFormId) {
+            drop_=old.held;
+            dropFrames_=4;
         }
-        for (unsigned i = 0; i < frame.eventCount; ++i) {
-            if (frame.events[i].physicalHand == side) { reset(); return {}; }
-        }
-        if (!armed_ && down && id) {
-            armed_ = id;
-            // A short tap stores equipment, but pulling or editing addresses
-            // the original zone. Resolve both targets once, before the gesture.
-            const auto* stow=storageTarget(slots,side,h.position,candidate,item.category);
-            tap_={stow->id(),stow->row->bodyGeneration,stow->row->anchorGeneration,item};
-            start_ = now;
-            moving_ = false;
-            return {};
-        }
-        if (!armed_) return {};
-        auto* target = findTarget(slots, armed_);
-        if (!target || target->row->bodyGeneration != body_ || target->row->anchorGeneration != anchor_ ||
-            now-start_ > 15 || !(target->row->configured.instance.effective.handMask & side)) {
-            reset();
-            return {};
-        }
-        const auto active = armed_;
-        const bool inside = (target->row->insideHands & side) != 0;
-        if (up || !h.gripDown) {
-            armed_ = 0;
-            if (!up) return {};
-            if (moving_) {
-                moving_ = false;
-                return {inside && now-start_ >= 3.0 ? PlayerAction::Clear : PlayerAction::Move, side, active};
-            }
-            if (now-start_ <= 0.65) {
-                const auto* stow=findTarget(slots,tap_.id);
-                if (stow && (stow->row->insideHands & side) &&
-                    (stow->row->configured.instance.effective.handMask & side) &&
-                    stow->row->bodyGeneration==tap_.body && stow->row->anchorGeneration==tap_.anchor)
-                    return {PlayerAction::Stow,side,tap_.id,{0,0,tap_.item.base},tap_.item.equipped};
-            }
-        } else if (!moving_) {
-            if (!inside) {
-                armed_ = 0;
-                return {PlayerAction::Draw, side, active};
-            }
-            if (now-start_ >= 1.5) {
-                moving_ = true;
-                return {PlayerAction::Moving, side, active};
+        if (!same || h.gripDown || (h.holding && h.held!=drop_) ||
+            (frame.hands[2-side].holding && frame.hands[2-side].held==drop_)) dropFrames_=0;
+        if (dropFrames_) {
+            --dropFrames_;
+            if (!h.holding) {
+                dropFrames_=0;
+                if (matches(frame,side,StockGrabEventKind::Dropped,drop_) &&
+                    !matches(frame,Left,StockGrabEventKind::Grabbed,drop_) &&
+                    !matches(frame,Right,StockGrabEventKind::Grabbed,drop_))
+                    return {PlayerAction::StoreWorld,side,near_.id,drop_};
             }
         }
         return {};
+    }
+public:
+    Id near() const noexcept { return near_.id; }
+    bool gripNearby() const noexcept { return gripNearby_; }
+    bool triggerNearby() const noexcept { return triggerNearby_; }
+    bool started(Button button) const noexcept {
+        return sequence_.active() && sequence_.button()==button && !sequence_.waiting();
+    }
+    const PlayerInputEvent& edge() const noexcept { return edge_; }
+    void reset() noexcept { *this={}; }
+
+    Intent sample(const StockGrabFrame& frame, unsigned side, std::span<const Target> slots,
+                  double now, Id viewRevision, bool busy, InputItem item={},
+                  const StockGrabFrame* physical=nullptr) noexcept {
+        edge_={};
+        if (side!=Left && side!=Right) return {};
+        const auto& h=frame.hands[side-1];
+        const auto& old=frame.before[side-1];
+        if (busy || !frame.eventsComplete || frame.eventCount>kMaxStockGrabEvents ||
+            !h.device || !h.poseValid || !std::isfinite(now)) {
+            reset();
+            return {};
+        }
+        const bool continuous=frame.epoch && frame.epoch==epoch_ && frame.frame==frame_+1 &&
+            device_==h.device && old.device==h.device && old.poseValid && now>=time_ &&
+            now-time_<.25 && viewRevision==revision_;
+        if (!continuous) reset();
+        epoch_=frame.epoch;
+        frame_=frame.frame;
+        device_=h.device;
+        time_=now;
+        revision_=viewRevision;
+
+        const bool world=h.holding || old.holding || dropFrames_;
+        auto* grip=winner(slots,side,h.position,0,Button::Grip,world);
+        if (world) grip=storageTarget(slots,side,h.position,grip,item.category);
+        auto* trigger=physical && !world ? winner(slots,side,h.position,0,Button::Trigger) : nullptr;
+        const bool onTrigger=sequence_.active() && sequence_.button()==Button::Trigger;
+        const bool readRaw=physical && (trigger || onTrigger);
+        const bool triggerNow=readRaw ? physical->hands[side-1].triggerDown : h.triggerDown;
+        const bool triggerOld=readRaw ? physical->before[side-1].triggerDown : old.triggerDown;
+        // Keep stock trigger cancellation outside opted-in zones. No chords,
+        // no inherited press across a device, UI or hand-owner change.
+        if (((triggerNow || triggerOld) && ((!trigger && !onTrigger) || h.gripDown || old.gripDown)) ||
+            (onTrigger && !physical)) {
+            reset();
+            return {};
+        }
+        gripNearby_=grip!=nullptr;
+        triggerNearby_=trigger!=nullptr;
+        auto* hover=trigger && (triggerNow || !grip) ? trigger : grip;
+        const bool same=near_.matches(hover);
+        near_=hover ? Pin(hover) : Pin{};
+        if (!continuous) return {};
+        if (world) return worldDrop(frame,side,same);
+        for (unsigned i=0;i<frame.eventCount;++i) {
+            if (frame.events[i].physicalHand==side) { reset(); return {}; }
+        }
+
+        const bool gripDown=h.gripDown && !old.gripDown;
+        const bool triggerDown=triggerNow && !triggerOld;
+        const Button button=triggerDown ? Button::Trigger : Button::Grip;
+        const auto* candidate=triggerDown ? trigger : grip;
+        Intent due{};
+        if (sequence_.active()) {
+            auto* target=findTarget(slots,armed_.id);
+            const bool pressed=onTrigger ? triggerNow : h.gripDown;
+            const bool before=onTrigger ? triggerOld : old.gripDown;
+            if (!armed_.matches(target) || sequence_.timedOut(now) ||
+                !(target->row->configured.instance.effective.handMask & side)) {
+                reset();
+                return {};
+            }
+            const bool inside=(target->row->insideHands & side)!=0;
+            if (sequence_.waiting()) {
+                // Never transfer a deferred tap to a different zone or button.
+                if (!inside || ((gripDown || triggerDown) && (button!=sequence_.button() ||
+                    !armed_.matches(candidate) || item.equipped!=item_.equipped))) {
+                    sequence_.clear();
+                } else if (sequence_.expired(now)) {
+                    due=resolve(Kind::Tap,*target,slots,frame,side,now);
+                    sequence_.clear();
+                } else if (pressed && !before) {
+                    sequence_.second(now);
+                    observe(Kind::Press,*target,frame,side,now);
+                    return {};
+                } else return {};
+            } else {
+                if (!before) { reset(); return {}; }
+                if (!pressed) observe(Kind::Release,*target,frame,side,now);
+                const auto kind=sequence_.sample(now,pressed,inside);
+                if (moving_ && !pressed) {
+                    moving_=false;
+                    return {inside && now-sequence_.start()>=3. ? PlayerAction::Clear : PlayerAction::Move,
+                            side,armed_.id};
+                }
+                return resolve(kind,*target,slots,frame,side,now);
+            }
+        }
+        if ((gripDown || triggerDown) && candidate) {
+            // Capture the possible storage and pull targets on press. A
+            // later movement or contact cannot redirect the input.
+            armed_=Pin(candidate);
+            item_=item;
+            tap_=candidate->inventory() && button==Button::Grip ?
+                Pin(storageTarget(slots,side,h.position,candidate,item.category)) : armed_;
+            moving_=false;
+            sequence_.begin(button,frame.frame,now,candidate->bindings,candidate->inventory());
+            observe(Kind::Press,*candidate,frame,side,now);
+        }
+        return due;
     }
 };
 } // namespace body_slots::player

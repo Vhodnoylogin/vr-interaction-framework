@@ -1,6 +1,6 @@
 # VRIF Player Slots SDK v1
 
-Target Skyrim VR 1.4.15 and SKSE VR 2.0.12. The SDK works with x64 C++20. The runtime uses C++23 and a VR-only CommonLib build so allocated scene nodes have their full VR size. The runtime is BodySlots.dll. Use the three headers in include/. No import library is required. Discover the service once at SKSE DataLoaded. A missing or incompatible service leaves the consumer inactive.
+Target Skyrim VR 1.4.15 and SKSE VR 2.0.12. The SDK works with x64 C++20. The runtime uses C++23 and a VR-only CommonLib build so allocated scene nodes have their full VR size. The runtime is BodySlots.dll. Use the headers in `include/`. No import library is required. Discover the service once at SKSE DataLoaded. A missing or incompatible service leaves the consumer inactive.
 
 ```cpp
 #include "body_slots_client.h"
@@ -19,6 +19,28 @@ void observe() {
     }
 }
 ```
+
+## Slot input v1
+
+A slot defines **where** a hand can act. VRIF samples the controller, chooses a zone, recognizes a gesture and calls that zone's registered function. The consumer decides **what** that function means. Only VRIF executes the standard inventory and placement commands. The framework uses the public APIs from the Nexus versions of VRIK and HIGGS. It cannot reserve an input across all Skyrim plugins.
+
+Include `body_slots_input_client.h` and call `FindPlayerInput()` once at DataLoaded. A null result means this optional interface is unavailable. The old three headers and the 32-byte Player v1 table still work on their own. Use `RegisterSlot(&slot,&bindings)` once in place of `PlayerApi::RegisterSlot`. See `examples/player_input.cpp` for a complete action-only zone.
+
+| Field | Meaning |
+|---|---|
+| `observe` | Optional notification of a real `Press` or `Release` on a participating button. A press can be cancelled without a release. An observation does not grant an action. |
+| `grip.tap` or `trigger.tap` | Release inside within 650 ms, before the hold threshold. With a double tap registered the first tap waits for the second press window to close. |
+| `*.doubleTap` | Two short taps. The gap from the first release to the second press defaults to 300 ms. The first tap cannot also fire. |
+| `*.hold` | Still pressed inside at 600 ms by default. One delivery per hold. |
+| `*.pull` | First observed exit while pressed, before a hold was delivered. Re-entry and release cannot fire a second command. |
+
+Zero-initialize `PlayerBindings`, set `structSize` and bind at least one action. Set `holdMs` and `doubleTapMs` to zero for defaults or 1–15000 for an explicit interval when that gesture is bound. Both buttons share the chosen timings. A second press that becomes a hold or pull resolves as that gesture. A gesture with no handler produces no custom action.
+
+An action-only slot omits all four inventory callbacks and can leave `contentMask` zero. Only buttons with bindings participate. For a hybrid slot supply `Accept`, `Choose`, `DidStore` and `Clear` together. Each explicit gesture overrides its matching built-in operation. Unbound Grip retains tap to stow, pull to draw and the 1.5-second layout hold. A confirmed HIGGS drop is a separate inventory operation. A pure action zone never receives it. Bindings are scoped to the registering owner. They cannot claim a VRIK holster or replace a different mod's slot.
+
+The hand, device, button, slot and anchor are fixed on press. Different buttons cannot form a chord or a double tap. An interrupted frame sequence, a 250 ms gap, changed world, equipment conflict, menu or competing hand use can invalidate dispatch. Start again after release. VRIF samples Trigger independently of HIGGS `EnableTrigger` for opted-in zones. Filtering covers the digital button passed to Skyrim through SKSE VR. Other plugins and analog axes can still see input.
+
+Each callback receives the registered context and a borrowed immutable `PlayerInputEvent`. Copy the event before returning. Treat `generation`, `epoch`, `physicalHand`, `instance`, `button` and `firstFrame` as a sequence identity. `frame` identifies the actual dispatch sample. Coordinates are in world units. `durationMs` measures the most recent press and excludes any wait for a double tap. `equipped` is the physical hand's raw form at the first press. Callbacks must stay short and nonblocking. Schedule gameplay effects on an appropriate later update, recheck the world and discard stale requests. Custom notifications produce no stock transfer receipts.
 
 ## Hand results
 
@@ -49,7 +71,7 @@ Zero the entire destination array before replacing a Definition string with a sh
 
 See examples/player_slot.cpp for a complete registration function. It uses a food filter and a consumer-owned selection with no input handler. Compile the example with the SDK include directory on the header search path. In a real mod, clear or restore the consumer's selection when the player changes saves.
 
-RegisterSlot copies a PlayerSlot and its Definition during DataLoaded. Zero-initialize both, fill both structSize fields, supply a unique provider/key pair and use a process-lifetime context. The provider vrif.player is reserved. The first runtime generation closes registration. There are at most 64 slots, including up to 48 from player-slots.json. External slots require Accept, Choose, DidStore and Clear. Use a plain UTF-8 label, a relative mesh path or an empty holder, and requiredArmor equal to zero or a resolved armor FormID. Slot priority ranges from -100 to 100. Higher priority wins an overlap, with distance and then provider/key breaking ties.
+RegisterSlot copies a PlayerSlot and its Definition during DataLoaded. Zero-initialize both, fill both structSize fields, supply a unique provider/key pair and use a process-lifetime context. The provider vrif.player is reserved. The first runtime generation closes registration. There are at most 64 slots, including up to 48 from player-slots.json. External storage slots require Accept, Choose, DidStore and Clear. Use a plain UTF-8 label, a relative mesh path or an empty holder, and requiredArmor equal to zero or a resolved armor FormID. Slot priority ranges from -100 to 100. Higher priority wins an overlap, with distance and then provider/key breaking ties.
 
 Set flags on the Definition to kEnabled and use rig skyrimvr-humanoid-v1. Supply a skeleton node, a row-major proper rotation matrix, local position and center, positive radius, physical hand mask and content mask. Units are Skyrim units. The editor reads degrees and composes Rz * Ry * Rx. Runtime placement overrides belong to the save. A slot ID change starts a different logical assignment. Keep the same ID to retain prior customization.
 

@@ -268,22 +268,28 @@ void OnMessage(SKSEMessagingInterface::Message* message) noexcept {
 
 #if defined(BODY_SLOTS_PLAYER)
 namespace {
-void FilterSlotGrip(std::uint32_t index, vr_src::VRControllerState001_t* input,
+void FilterSlotButtons(std::uint32_t index, vr_src::VRControllerState001_t* input,
                     std::uint32_t size, bool& enabled) noexcept {
     if (!enabled || !input || size != sizeof(*input) || index >= vr_src::k_unMaxTrackedDeviceCount) return;
     const auto gripBit = vr_src::ButtonMaskFromId(vr_src::k_EButton_Grip);
-    if (!(input->ulButtonPressed & gripBit)) return;
-    const auto ms = body_slots::player::NativeGrip::now();
-    for (const auto& hand : body_slots::player::nativeGrip) if (hand.consumes(index, ms)) {
-        input->ulButtonPressed &= ~gripBit;
-        return;
-    }
+    const auto triggerBit = vr_src::ButtonMaskFromId(vr_src::k_EButton_SteamVR_Trigger);
+    if (!(input->ulButtonPressed & (gripBit | triggerBit))) return;
+    const auto ms = body_slots::player::NativeButton::now();
+    for (const auto& hand : body_slots::player::nativeGrip)
+        if (hand.consumes(index,ms)) input->ulButtonPressed &= ~gripBit;
+    for (const auto& hand : body_slots::player::nativeTrigger)
+        if (hand.consumes(index,ms)) input->ulButtonPressed &= ~triggerBit;
 }
 }
 #endif
 extern "C" __declspec(dllexport) bool SKSEPlugin_Query(const SKSEInterface* skse, PluginInfo* info) noexcept {
     if (!info) return false;
-    info->infoVersion = PluginInfo::kInfoVersion; info->name = kPluginName; info->version = 3;
+    info->infoVersion = PluginInfo::kInfoVersion; info->name = kPluginName;
+#if defined(BODY_SLOTS_PLAYER)
+    info->version = 4;
+#else
+    info->version = 3;
+#endif
     try { return Compatible(skse); } catch (...) { return false; }
 }
 extern "C" __declspec(dllexport) bool SKSEPlugin_Load(const SKSEInterface* skse) noexcept {
@@ -313,8 +319,8 @@ extern "C" __declspec(dllexport) bool SKSEPlugin_Load(const SKSEInterface* skse)
         auto* vr = static_cast<const SKSEVRInterface*>(skse->QueryInterface(kInterface_VR));
         if (vr && vr->interfaceVersion == SKSEVRInterface::kInterfaceVersion &&
             vr->openvrSourceVersion == SKSEVRInterface::kOpenVRSourceVersion && vr->RegisterForControllerState) {
-            vr->RegisterForControllerState(handle, INT32_MAX, FilterSlotGrip);
-            Log(directory, "SKSE VR slot grip filter registered");
+            vr->RegisterForControllerState(handle, INT32_MAX, FilterSlotButtons);
+            Log(directory, "SKSE VR slot button filter registered");
         } else Log(directory, "SKSE VR controller callbacks unavailable");
 #endif
         return true;

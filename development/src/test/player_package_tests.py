@@ -12,15 +12,16 @@ from package_player import archive, packages
 
 
 class PlayerPackages(unittest.TestCase):
-    def test_packager_rejects_pre_receipts_binary(self):
+    def test_packager_rejects_incomplete_binary(self):
         # Older builds still support the original Player v1 clients, but
         # should not be bundled with this build's receipt documentation.
         with tempfile.TemporaryDirectory() as tmp:
             previous=Path(tmp)
             image=(BIN/"BodySlots.dll").read_bytes()
-            symbol=b"BodySlots_CopyPlayerReceipts"
-            (previous/"BodySlots.dll").write_bytes(image.replace(symbol,bytes(len(symbol))))
-            self.assertRaises(ValueError,packages,previous,DEPS)
+            for symbol in (b"BodySlots_CopyPlayerReceipts", b"BodySlots_QueryPlayerInputInterface"):
+                with self.subTest(symbol=symbol):
+                    (previous/"BodySlots.dll").write_bytes(image.replace(symbol,bytes(len(symbol))))
+                    self.assertRaises(ValueError,packages,previous,DEPS)
 
     def test_runtime_discovery(self):
         lib=ct.CDLL(str(BIN/"BodySlots.dll"))
@@ -32,6 +33,17 @@ class PlayerPackages(unittest.TestCase):
         self.assertFalse(query(2,32))
         h=(ct.c_uint32*2).from_address(query(1,32))
         self.assertEqual(list(h),[32,1])
+
+    def test_optional_input_discovery(self):
+        lib=ct.CDLL(str(BIN/"BodySlots.dll"))
+        query=lib.BodySlots_QueryPlayerInputInterface
+        query.argtypes=(ct.c_uint,ct.c_uint)
+        query.restype=ct.c_void_p
+        self.assertFalse(query(1,32))
+        self.assertFalse(query(0,16))
+        self.assertFalse(query(2,16))
+        self.assertTrue(query(1,16))
+        self.assertEqual(list((ct.c_uint32*2).from_address(query(1,16))), [16,1])
 
     def test_receipts_before_first_frame(self):
         lib=ct.CDLL(str(BIN/"BodySlots.dll"))
@@ -57,7 +69,7 @@ class PlayerPackages(unittest.TestCase):
 
     def test_installation_tree(self):
         bundles=packages(BIN,DEPS)
-        self.assertEqual(set(bundles),{"VRIF-Player-Slots-0.3.0-alpha","VRIF-Player-SDK-0.3.0-alpha"})
+        self.assertEqual(set(bundles),{"VRIF-Player-Slots-0.4.0-alpha.1","VRIF-Player-SDK-0.4.0-alpha.1"})
         installed={}
         with tempfile.TemporaryDirectory() as work:
             for name,files in bundles.items():
@@ -65,7 +77,8 @@ class PlayerPackages(unittest.TestCase):
                 self.assertEqual(archive(files,a),archive(files,b))
                 if "SDK" in name:
                     self.assertEqual(set(files),{"README.md","LICENSE","examples/player_slot.cpp",
-                        "include/body_slots_client.h","include/body_slots_api.h","include/body_slots_player_api.h"})
+                        "include/body_slots_client.h","include/body_slots_api.h","include/body_slots_player_api.h",
+                        "examples/player_input.cpp","include/body_slots_input_client.h","include/body_slots_player_input_api.h"})
                     continue
                 with zipfile.ZipFile(a) as z:
                     self.assertEqual(len([k for k in z.namelist() if k.endswith(".dll")]),1)

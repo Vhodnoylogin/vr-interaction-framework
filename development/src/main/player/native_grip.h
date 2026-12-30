@@ -4,10 +4,9 @@
 #include <cstdint>
 
 namespace body_slots::player {
-// Skyrim VR maps a Vive press to Shout or Sneak Or Jump. Only the final
-// controller copy going to the game is filtered. HIGGS still owns object
-// grabs and VRIF reads its input directly from OpenVR.
-class NativeGrip {
+// One independent window per device and button. Only the final digital
+// button copy going to the game is filtered. HIGGS still owns object grabs.
+class NativeButton {
     // Player update writes the hand state. The controller callback reads one
     // atomic word and never calls back into the game or takes a scene lock.
     std::atomic<std::uint64_t> window_{};
@@ -52,5 +51,5 @@ public:
         return openvrIndex < 64 && (word & 255u) == openvrIndex+1 && ms < (word >> 8);
     }
 };
-inline NativeGrip nativeGrip[2];
+inline NativeButton nativeGrip[2], nativeTrigger[2];
 } // namespace body_slots::player
