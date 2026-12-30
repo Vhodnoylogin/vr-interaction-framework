@@ -2,7 +2,7 @@
 
 **VRIF Player Slots** is the playable Skyrim VR build. It supplies four configurable player slots out of the box. The optional [Body Pouches 2](https://github.com/Vhodnoylogin/body-pouches/tree/dev/body-pouches-2) provides a wearable potion bag. Either Hand adds two-handed weapons and shields to the same slots. Both consume the same [Player API v1](development/docs/player-api.md).
 
-Set button actions in `player-controls.json` without changing the layout. Each slot can recognize Grip and Trigger taps, holds, double taps and pulls. Mods can bind callbacks to their own zones through the optional [input API](development/docs/player-api.md#slot-input-v1). The SDK includes a [standalone example](development/examples/player_input.cpp).
+In [VRIF Player Slots 1.2.0 for MorphBench](development/tools/morphbench/README.ru.md), select a slot, open **Действия** and assign its eight gestures. **ZIP для MO2** exports `player-slots.json` and `player-controls.json` together. You can also edit either file separately. Each slot can recognize Grip and Trigger taps, holds, double taps and pulls. Mods can bind callbacks to their own zones through the optional [input API](development/docs/player-api.md#slot-input-v1). The SDK includes a [standalone example](development/examples/player_input.cpp).
 
 This repository builds the manager, C++ SDK and MorphBench editor. The manager works on its own. Body Pouches 2 and Either Hand each have a separate repository and installer. The test observer also checks their interactions with the manager.
 

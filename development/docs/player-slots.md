@@ -30,13 +30,15 @@ Each available model is displayed while a spare copy remains in inventory. Two h
 
 ## Layout
 
-Use the optional VRIF Player Slots extension for [MorphBench](https://www.nexusmods.com/skyrimspecialedition/mods/194795) or edit `SKSE/Plugins/BodySlots/player-slots.json` in an override mod. Import the plugin ZIP in MorphBench, open this JSON, then export a new settings ZIP for MO2. Place that ZIP after Player Slots. Keep slot IDs stable. Saved positions override the file until reset. Restart the game after edits.
+Install the optional VRIF Player Slots 1.2.0 extension in [MorphBench](https://www.nexusmods.com/skyrimspecialedition/mods/194795). Start with the four included slots or use **Открыть JSON** to select both `player-slots.json` and `player-controls.json` from your active `SKSE/Plugins/BodySlots` folder. Select a slot. Open **Положение** for layout or **Действия** to assign actions to the eight Grip and Trigger gestures.
+
+Choose **ZIP для MO2** and download the prepared file in MorphBench. Install that settings archive after Player Slots in MO2. It overrides both files. To keep an existing controls-only override, export **Слоты JSON** alone to the same folder instead. Keep slot IDs stable. Saved positions override the file until reset. Restart the game after edits.
 
 Layout format 1 accepts up to 48 slots. Use local Skyrim units for positions, centers and radii. Angles are in degrees applied in X, Y, Z order. The hand filter accepts `left`, `right` or `both`. Categories are `weapon`, `shield`, `torch`, `potion`, `food`, `tool` and `other`.
 
 ## Optional button mapping
 
-Copy `docs/VRIF-Player-Slots/examples/player-controls.json` into a higher-priority mod at `SKSE/Plugins/BodySlots/player-controls.json` to try the sample. Keep only the settings file in this override. It is independent of layout exports. The sample enables the following actions.
+Copy `docs/VRIF-Player-Slots/examples/player-controls.json` into a higher-priority mod at `SKSE/Plugins/BodySlots/player-controls.json` to try the sample. Keep only the controls file in this override and check which mod supplies it if you install a combined settings archive. The sample enables the following actions.
 
 | Zone | Grip | Trigger |
 |---|---|---|

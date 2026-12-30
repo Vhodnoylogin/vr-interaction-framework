@@ -1,20 +1,55 @@
-# Local qualification
+# Проверка VRIF Player Slots для MorphBench
 
-Для сравнения редактора с игровым загрузчиком выполните `python -I -B qa/native.py ПУТЬ_К_player_tests.exe` из каталога расширения. Проверяются отклонение ошибочных документов, количество слотов, их ключи, центры зон и радиусы при единичном преобразовании кости. При наличии Node.js проверка включается в CTest как `player_editor_parity`.
+## Сборка и автономные тесты
 
-Use Node.js 24 and Python 3.12. No package installation is required. Run in this directory.
+Выполняйте команды из `development/tools/morphbench`. Нужны Node.js 24 и Python 3.12 или новее. Сторонние модули Python и npm для этих проверок не требуются. Задайте `$build` как новый каталог вне репозитория, `$playerTests` как путь к `player_tests.exe` из сборки VRIF с поддержкой слотов игрока.
 
 ```powershell
-python -B pack.py --output $build
+python -I -B pack.py --kit --output $build
 node qa/check.cjs
 node qa/scene.cjs
-& "$H\launcher\python\python.exe" -I -B qa/host.py $hands $skeleton $slots --out $newFolder --archive "$build\VRIF-Player-Slots-MorphBench-1.1.0.zip"
+node qa/controls.cjs
+python -I -B qa/native.py $playerTests
 ```
 
-Set `H` to the unpacked Morphbench directory. Use a licensed HIMBO malehands_1.nif, its XP32 skeleton.nif (18 physics bodies, separate Pelvis), the VRIF four-slot sample and a new **private** output directory outside version control. Supply `--chrome PATH` unless the browser is on PATH. The integration test uses a disposable local plugin registry, local MorphBench server on a dynamically selected loopback port, a new headless Chrome profile, and a private download directory. The harness supplies only the add-on archive built by pack.py. No game, MO2, external assets or account are required. Do not submit live model captures with the source.
+`qa/native.py` повторяет проверки редактора и сравнивает результаты с `ParseSettings` и `ParseControls`. При наличии Node.js CMake подключает их как `player_editor_parity`. Исполняемый файл `player_tests` выводит центры и радиусы при единичной матрице кости. Флаг `--read-controls` выводит язык и фактические команды с учётом наследования. Идентификатор `*` обозначает общие настройки. Порядок значений в строке — `holdMs`, `doubleTapMs`, затем `tap`, `doubleTap`, `hold`, `pull` для Grip и такие же четыре значения для Trigger.
 
-The integration test checks the separate pelvis anchor file on RC2 or automatic skeleton lookup by revision on newer hosts, copying and undoing, rejected radius and repeated ID, translation, angles, region center, draft, host-authorized JSON and ZIP downloads, reimport, and mesh surface intersection on a hand. Both downloads must provide identical JSON. The edited left waist example has X = −12.5, Z angle 90°, regionCenter = [2, 0, 0] and radius 8. Its sphere center under an identity anchor is [−12.5, 16, 0].
+* `check.cjs` проверяет геометрию, фильтры, диапазоны и пересечения с гранями, рёбрами и вершинами.
+* `scene.cjs` проверяет смену сцены, запоздалые ответы, отсутствие и неоднозначность костей, отражённые матрицы и режим дополнения скелета RC2.
+* `controls.cjs` проверяет комбинации жестов и команд, частичные назначения, явное отключение, пределы времени, дубли ключей и ID, 48 слотов, копирование, переименование и удаление, старые черновики, выбор двух файлов в обоих порядках, ошибки UTF-8, сохранение и повторное открытие. Стандартный набор сравнивается с ресурсами самой игры и с `development/examples/player-controls.json`.
 
-The offline scene checks cover late or mismatched replies, scene changes, missing rigs, ambiguous nodes, reflected frames and the legacy supplement path. The native comparison runs these checks first. To compare the separate Model Zones ESP writer with the Body Pouches 2 compiler, run Python on development/src/test/morphbench-plugin/pouch_parity.py with --body-pouches pointing at that checkout.
+## Проверка установленного ZIP
 
-For release handoff, supply the add-on ZIP alongside export_anchors.py and README.ru.md. Distribute settings under SKSE/Plugins/BodySlots separately. The add-on archive goes in the MorphBench plugins directory, outside the game's Data directory.
+Используйте отдельную распаковку MorphBench. В `$H` укажите корень с папками `app` и `launcher`. Для примера нужны собственные копии `malehands_1.nif` HIMBO и парного `skeleton.nif` XP32. В `$slots` укажите штатный `player-slots.json` из ресурсов VRIF, в `$work` новый тестовый каталог.
+
+```powershell
+$addon = Join-Path $build 'VRIF-Player-Slots-MorphBench-1.2.0.zip'
+& "$H\launcher\python\python.exe" -I -B qa/host.py $hands $skeleton $slots --out $work --archive $addon
+```
+
+Сценарий создаёт временный реестр плагинов, открывает модель, проверяет версию расширения и выводит локальный URL. Для проверки без сцены пропустите все три позиционных аргумента. Откройте адрес во встроенном браузере. Для остановки после проверки создайте пустой файл `stop` в `$work`. Автоматическая остановка через 30 минут. Исходные модели, снимки экрана и результаты запусков в репозиторий не добавляйте.
+
+1. Загрузите стандартные четыре слота. Проверьте скелет из `scene.skeleton`. На RC2 используйте `vr.anchors.json`, сформированный сценарием. Проверьте, что повторный ID и радиус 60 отклоняются.
+2. На левом поясе задайте X = −12,5, поворот Z = 90°, смещение центра X = 2 и радиус 8. При единичном преобразовании кости центр должен быть [−12,5, 16, 0].
+3. Настройте все восемь полей, например Grip — Проверить, Экипировать, Достать, Экипировать и Trigger — Убрать, Проверить, Править слот, Проверить. Укажите 725 и 275 мс. На правом поясе должны оставаться три штатных действия и 600/300 мс.
+4. Проверьте копирование, изменение ID, сброс к общим значениям и отмену. Сохраните черновик, перезагрузите плагин и проверьте восстановление обеих вкладок. Приготовьте ZIP и измените одно назначение. На хостах с `exports.cancel` прежняя ссылка на скачивание должна исчезнуть.
+5. Скачайте оба JSON и ZIP из одного состояния без дополнительных изменений. Поместите три файла с исходными именами в `$exports` и выполните следующую проверку.
+
+```powershell
+python -I -B qa/native.py $playerTests --exports $exports
+```
+
+Проверка сравнивает оба JSON с содержимым архива побайтно, исключает лишние пути, открывает файлы в обратном порядке через обработчик файлов плагина и сверяет повторный экспорт с работой загрузчика VRIF.
+
+6. Восстановите прежние параметры или откройте ещё одну вкладку. Установите `NPC L Hand [LHnd]`, нулевые позицию и центр. Проверьте пересечение сферы с мешем и неизменность назначений.
+7. Проверьте отдельное открытие файла действий, повторный импорт пары и отклонение неизвестного ID. Передайте в поле действий `{"version":1,"slots":[]}`. Должна появиться ошибка, прежняя раскладка сохраняется.
+
+Старый автоматический сценарий `qa/browser.mjs` доступен по отдельному параметру `--chrome` для сред с выделенным Chromium. Обычный запуск `qa/host.py` не запускает браузер. Для отдельного сравнения компилятора Model Zones ESP с Body Pouches 2 служит `development/src/test/morphbench-plugin/pouch_parity.py` с параметром `--body-pouches`.
+
+## Результаты 1.2.0 от 30 декабря 2026 года
+
+В MorphBench 0.13.0 проверен ZIP редактора `3ec8d27c97278c10c7bf33984c7f9ce70f8eb89d5cb99827da46be77a6f4d116`. Хост показал 543 кости XP32 и 523 пересекающихся треугольника на левой кисти. Встроенный браузер подтвердил все восемь полей, разделение действий между слотами, явное отключение и закрепление значения, копирование, перенос по ID, возврат черновика, отмену, ошибки ввода и совместный экспорт. Системный диалог выбора файлов внутри iframe не удалось автоматизировать. В браузере импорт проверен через вставку JSON. Чтение объектов File и повторный импорт фактических выгрузок проверены отдельно через Node.js.
+
+В MorphBench 0.13.0 дополнительно проверена пустая сцена. Создание слота, настройка восьми жестов, запоминание, перезагрузка, сброс, отмена, повтор и подготовка архива сработали без модели и скелета. В MorphBench 0.11.0 на модели с 543 костями проверены редактирование восьми действий, восстановление черновика и подготовка ZIP. Скачивание и сравнение байтов проводились в 0.13.0.
+
+Загрузчик VRIF и редактор согласованы на 67 документах геометрии с 309 преобразованиями и на 330 документах управления. Для штатных четырёх слотов с примером из `development/examples/player-controls.json` на левом поясе получено 8 активных жестов, на правом 5, на груди по 3. SHA-256 этого ZIP настроек — `023ba7ca23b98e1b471d4278fd7252708d6276b819b354d8370bd7c278649e0c`. Эти проверки охватывают редактор и чтение конфигурации. Игра в этой серии не запускалась.

@@ -113,9 +113,10 @@ Use CMake with MSVC and the SKSE source directory containing sksevr/skse64/Plugi
 python -B development/tools/build_player.py --skse SKSE --higgs HIGGS --vrik VRIK --deps DEPS --output OUT
 python -I -B development/tools/package_player.py --bin OUT/native/Release --deps DEPS --output NEW_RELEASE_DIRECTORY
 node development/tools/morphbench/qa/check.cjs
+node development/tools/morphbench/qa/controls.cjs
 python -I -B development/tools/morphbench/pack.py --kit --output NEW_EDITOR_DIRECTORY
 ```
 
-This produces two archives, the manager and the player SDK. Both the [Body Pouches project](https://github.com/Vhodnoylogin/body-pouches/tree/dev/body-pouches-2) and Either Hand build against the unpacked SDK in their own repositories. Each project packages its own DLL, records and documentation.
+The player packager produces the manager and player SDK archives. The MorphBench packager produces a separate editor ZIP and sample JSON files. Both the [Body Pouches project](https://github.com/Vhodnoylogin/body-pouches/tree/dev/body-pouches-2) and Either Hand build against the unpacked SDK in their own repositories. Each project packages its own DLL, records and documentation.
 
 Build output must be external to the checkout. The player build enables BODY_SLOTS_PLAYER and BODY_SLOTS_STOCK_HIGGS. Run CTest and the package tests on that configuration. The SDK and MorphBench plugin install outside the game. For automated VR checks the read-only observer in development/src/test/vrif-observer belongs to a separate private test packet. Never include it in runtime archives.
